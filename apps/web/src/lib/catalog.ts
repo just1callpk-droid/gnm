@@ -24,7 +24,7 @@ const apiUrl = process.env.API_URL ?? process.env.NEXT_PUBLIC_API_URL ?? 'http:/
 
 async function apiFetch<T>(path: string): Promise<T> {
   const response = await fetch(`${apiUrl}${path}`, {
-    headers: { 'x-forwarded-host': process.env.STOREFRONT_DOMAIN ?? 'localhost' },
+    headers: { 'x-storefront-domain': process.env.STOREFRONT_DOMAIN ?? 'localhost' },
     next: { revalidate: 60 },
   });
   if (!response.ok) throw new Error(`Storefront API returned ${response.status}`);
