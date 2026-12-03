@@ -1,0 +1,151 @@
+'use client';
+
+export interface CartLine {
+  productId: string;
+  slug: string;
+  title: string;
+  variantSku: string;
+  variantTitle: string;
+  quantity: number;
+  unitPriceMinor: number;
+  totalMinor: number;
+  imageUrl?: string;
+  personalization: Record<string, string>;
+}
+
+export interface CartView {
+  id: string;
+  currency: string;
+  marketCode: string;
+  status: 'ACTIVE' | 'CONVERTED' | 'ABANDONED';
+  lines: CartLine[];
+  subtotalMinor: number;
+}
+
+interface StoredCartIdentity {
+  id: string;
+  token: string;
+  currency: string;
+}
+
+const identityKey = 'gnm-cart-v1';
+const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api/v1';
+const configuredDomain = process.env.NEXT_PUBLIC_STOREFRONT_DOMAIN;
+
+function domain(): string {
+  return configuredDomain ?? window.location.hostname;
+}
+
+function identity(): StoredCartIdentity | null {
+  const raw = window.localStorage.getItem(identityKey);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as StoredCartIdentity;
+  } catch {
+    window.localStorage.removeItem(identityKey);
+    return null;
+  }
+}
+
+async function request<T>(path: string, init: RequestInit = {}, token?: string): Promise<T> {
+  const response = await fetch(`${apiUrl}${path}`, {
+    ...init,
+    headers: {
+      'content-type': 'application/json',
+      'x-storefront-domain': domain(),
+      ...(token ? { 'x-cart-token': token } : {}),
+      ...init.headers,
+    },
+  });
+  const payload = (await response.json()) as { data?: T; error?: { message: string } };
+  if (!response.ok || !payload.data) throw new Error(payload.error?.message ?? 'Store request failed');
+  return payload.data;
+}
+
+async function ensureCart(currency: string): Promise<StoredCartIdentity> {
+  const current = identity();
+  if (current?.currency === currency) return current;
+  const created = await request<CartView & { token: string }>('/storefront/carts', {
+    method: 'POST',
+    body: JSON.stringify({ currency, marketCode: 'UAE' }),
+  });
+  const next = { id: created.id, token: created.token, currency: created.currency };
+  window.localStorage.setItem(identityKey, JSON.stringify(next));
+  return next;
+}
+
+export async function addToCart(input: {
+  productId: string;
+  variantSku: string;
+  currency: string;
+  quantity: number;
+  personalization: Record<string, string>;
+}): Promise<CartView> {
+  const cart = await ensureCart(input.currency);
+  return request(
+    `/storefront/carts/${cart.id}/lines`,
+    { method: 'POST', body: JSON.stringify(input) },
+    cart.token,
+  );
+}
+
+export async function loadCart(): Promise<CartView | null> {
+  const cart = identity();
+  if (!cart) return null;
+  try {
+    return await request(`/storefront/carts/${cart.id}`, {}, cart.token);
+  } catch {
+    window.localStorage.removeItem(identityKey);
+    return null;
+  }
+}
+
+export async function removeCartLine(variantSku: string): Promise<CartView> {
+  const cart = identity();
+  if (!cart) throw new Error('Cart not found');
+  return request(
+    `/storefront/carts/${cart.id}/lines/${encodeURIComponent(variantSku)}`,
+    { method: 'DELETE' },
+    cart.token,
+  );
+}
+
+export async function checkoutCart(input: {
+  customer: { email: string; name: string; phone: string };
+  shippingAddress: { country: string; city: string; line1: string; postalCode?: string };
+  provider: 'cod' | 'safepay' | 'jazzcash' | 'easypaisa' | 'azanpay';
+  promotionCode?: string;
+}): Promise<{
+  orderId: string;
+  orderNumber: string;
+  status: string;
+  totalMinor: number;
+  currency: string;
+  checkoutUrl?: string;
+}> {
+  const cart = identity();
+  if (!cart) throw new Error('Cart not found');
+  const origin = window.location.origin;
+  const result = await request<{
+    orderId: string;
+    orderNumber: string;
+    status: string;
+    totalMinor: number;
+    currency: string;
+    checkoutUrl?: string;
+  }>(
+    `/storefront/carts/${cart.id}/checkout`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        ...input,
+        locationId: 'online-default',
+        successUrl: `${origin}/order-confirmed`,
+        cancelUrl: `${origin}/checkout?payment=cancelled`,
+      }),
+    },
+    cart.token,
+  );
+  window.localStorage.removeItem(identityKey);
+  return result;
+}

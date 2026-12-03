@@ -1,0 +1,17 @@
+{
+  "name": "giftsnmoments",
+  "short_name": "GNM",
+  "description": "Flowers, cakes and gifts for every moment.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#7d8331",
+  "icons": [
+    {
+      "src": "/gnm-logo.png",
+      "sizes": "any",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

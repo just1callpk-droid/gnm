@@ -1,0 +1,33 @@
+{
+  "name": "@gnm/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --env-file=../../.env --import tsx --watch src/server.ts",
+    "build": "tsup src/server.ts --format esm --dts --out-dir dist --clean",
+    "start": "node dist/server.js",
+    "lint": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@fastify/cors": "^11.3.1",
+    "@fastify/helmet": "^13.2.0",
+    "@gnm/commerce": "workspace:*",
+    "@gnm/db": "workspace:*",
+    "@gnm/integrations": "workspace:*",
+    "@gnm/payments": "workspace:*",
+    "@gnm/shared": "workspace:*",
+    "fastify": "^5.12.7",
+    "jose": "^6.2.12",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.5",
+    "tsup": "^9.0.0",
+    "tsx": "^4.23.15",
+    "typescript": "~5.9.3",
+    "vitest": "^5.0.5"
+  }
+}

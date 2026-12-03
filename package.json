@@ -1,0 +1,22 @@
+{
+  "name": "giftsnmoments-commerce-store",
+  "private": true,
+  "packageManager": "pnpm@10.34.7",
+  "engines": {
+    "node": ">=22 <25"
+  },
+  "scripts": {
+    "dev": "turbo run dev",
+    "build": "turbo run build",
+    "lint": "turbo run lint",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "store:bootstrap": "node --env-file=.env --import tsx apps/api/scripts/bootstrap-store.ts --commit",
+    "admin:bootstrap": "node --env-file=.env --import tsx apps/api/scripts/bootstrap-admin.ts"
+  },
+  "devDependencies": {
+    "turbo": "^2.11.9",
+    "tsx": "^4.23.15",
+    "typescript": "~5.9.3"
+  }
+}
