@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "node --env-file=../../.env --import tsx --watch src/server.ts",
-    "build": "tsup src/server.ts --format esm --dts --out-dir dist --clean",
+    "build": "tsup",
     "start": "node dist/server.js",
     "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
