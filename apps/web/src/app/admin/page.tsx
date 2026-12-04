@@ -1,6 +1,7 @@
 'use client';
 
 import { type FormEvent, useEffect, useMemo, useState } from 'react';
+import { type PricedProduct, PricingSection } from './PricingSection';
 
 type Product = {
   id: string;
@@ -12,6 +13,7 @@ type Product = {
     sku: string;
     title: string;
     price: { amountMinor: number; currency: string };
+    marketPrices?: Array<{ marketCode: string; amountMinor: number; currency: string }>;
   }>;
   description?: string;
   productType?: string;
@@ -128,6 +130,7 @@ const nextOrderStatuses: Record<string, string[]> = {
 const sections = [
   ['Overview', 'overview'],
   ['Products', 'products'],
+  ['Pricing', 'pricing'],
   ['Orders', 'orders'],
   ['Inventory', 'inventory'],
   ['Customers', 'customers'],
@@ -209,6 +212,8 @@ export default function AdminPage() {
   const [productType, setProductType] = useState('');
   const [sku, setSku] = useState('');
   const [price, setPrice] = useState('');
+  const [pkPrice, setPkPrice] = useState('');
+  const [permissions, setPermissions] = useState<string[]>([]);
   const [mediaUrl, setMediaUrl] = useState('');
   const [storeIdsText, setStoreIdsText] = useState('');
   const [inventoryProductId, setInventoryProductId] = useState('');
@@ -440,6 +445,14 @@ export default function AdminPage() {
   }, []);
 
   useEffect(() => {
+    if (!authenticated) return;
+    void fetch('/api/admin/proxy/admin/session', { cache: 'no-store' })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((payload: { data?: { actor?: { permissions?: string[] } } } | null) => setPermissions(payload?.data?.actor?.permissions ?? []))
+      .catch(() => setPermissions([]));
+  }, [authenticated]);
+
+  useEffect(() => {
     void loadProducts();
   // loadProducts reads the active session state.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -493,6 +506,11 @@ export default function AdminPage() {
       setError('Enter a valid price with up to two decimal places.');
       return;
     }
+    const pkAmountMinor = pkPrice.trim() ? minorUnits(pkPrice.replaceAll(',', '')) : null;
+    if (pkPrice.trim() && (pkAmountMinor === null || pkAmountMinor <= 0)) {
+      setError('Enter a valid Pakistan price, or leave it empty to convert from AED.');
+      return;
+    }
     setError('');
     setSuccess('');
     setLoading(true);
@@ -512,6 +530,7 @@ export default function AdminPage() {
             sku,
             title: 'Default',
             price: { amountMinor, currency: 'AED' },
+            marketPrices: pkAmountMinor ? [{ marketCode: 'PK', amountMinor: pkAmountMinor, currency: 'PKR' }] : [],
             optionValues: {},
             inventoryTracked: false,
           },
@@ -526,6 +545,7 @@ export default function AdminPage() {
       setProductType('');
       setSku('');
       setPrice('');
+      setPkPrice('');
       setMediaUrl('');
       setStoreIdsText('');
       setSuccess('Product created and published.');
@@ -1067,6 +1087,9 @@ export default function AdminPage() {
                   <label className="admin-field">SKU<input required value={sku} onChange={(event) => setSku(event.target.value)} /></label>
                   <label className="admin-field">Price (AED)<input inputMode="decimal" required value={price} onChange={(event) => setPrice(event.target.value)} /></label>
                 </div>
+                {permissions.includes('pricing.manage') ? (
+                  <label className="admin-field">Pakistan price (PKR) <span className="admin-field-note">Optional. Empty = converted from AED automatically.</span><input inputMode="decimal" placeholder="Auto" value={pkPrice} onChange={(event) => setPkPrice(event.target.value)} /></label>
+                ) : null}
                 <label className="admin-field">Media URL <span className="admin-field-note">Paste an approved URL or upload an image below.</span><input type="url" value={mediaUrl} onChange={(event) => setMediaUrl(event.target.value)} /></label>
                 <label className="admin-field">Upload image <span className="admin-field-note">Stored in tenant-namespaced R2 media when configured.</span><input accept="image/*" disabled={loading} onChange={(event) => { const file = event.target.files?.[0]; if (file) void uploadProductMedia(file); event.target.value = ''; }} type="file" /></label>
                 <label className="admin-field">Store IDs <span className="admin-field-note">Optional for owners; scoped staff must enter only stores they can access.</span><input value={storeIdsText} onChange={(event) => setStoreIdsText(event.target.value)} /></label>
@@ -1074,6 +1097,16 @@ export default function AdminPage() {
               </form>
             </section>
           </div>
+        )}
+
+        {section === 'pricing' && (
+          <PricingSection
+            canManagePricing={permissions.includes('pricing.manage')}
+            onError={(message) => { setSuccess(''); setError(message); }}
+            onSaved={async (message) => { setError(''); setSuccess(message); await loadProducts(); }}
+            products={products as PricedProduct[]}
+            request={request}
+          />
         )}
 
         {section === 'orders' && (

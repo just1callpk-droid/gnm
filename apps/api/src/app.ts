@@ -774,6 +774,27 @@ function assertProductScope(actor: Actor, storeIds: readonly string[] | undefine
   }
 }
 
+type VariantPrices = ReadonlyArray<{
+  sku: string;
+  marketPrices?: ReadonlyArray<{ marketCode: string; amountMinor: number; currency: string }>;
+}>;
+
+/** A stable description of every per-market override, to tell whether an edit changes pricing. */
+function marketPriceSignature(variants: VariantPrices | undefined): string {
+  return (variants ?? [])
+    .flatMap((variant) =>
+      (variant.marketPrices ?? []).map((price) => `${variant.sku}|${price.marketCode}|${price.amountMinor}|${price.currency}`),
+    )
+    .sort()
+    .join(',');
+}
+
+/** Per-market price overrides are pricing decisions: setting or clearing them needs pricing.manage. */
+function assertMarketPriceChange(actor: Actor, next: VariantPrices | undefined, current?: VariantPrices): void {
+  if (next === undefined) return;
+  if (marketPriceSignature(next) !== marketPriceSignature(current)) requirePermission(actor, 'pricing.manage');
+}
+
 export function createMongoCatalogService(): CatalogService {
   return {
     async list(orgId, actor) {
@@ -1787,6 +1808,7 @@ export async function buildApp(dependencies: AppDependencies) {
       requirePermission(actor, 'catalog.manage');
       const input = productImportSchema.parse(request.body);
       const results: Array<{ row: number; id?: string; error?: string }> = [];
+      for (const productInput of input.products) assertMarketPriceChange(actor, productInput.variants);
       for (const [index, productInput] of input.products.entries()) {
         try {
           const product = await dependencies.catalog.create(orgId, actor, productInput);
@@ -1815,6 +1837,7 @@ export async function buildApp(dependencies: AppDependencies) {
       requirePermission(actor, 'catalog.manage');
       const input = productInputSchema.parse(request.body);
       assertProductScope(actor, input.storeIds);
+      assertMarketPriceChange(actor, input.variants);
       const product = await dependencies.catalog.create(orgId, actor, input);
       return reply.status(201).send({ data: product });
     });
@@ -1824,6 +1847,11 @@ export async function buildApp(dependencies: AppDependencies) {
       requirePermission(actor, 'catalog.manage');
       const input = productUpdateSchema.parse(request.body);
       assertProductScope(actor, input.storeIds);
+      if (input.variants) {
+        const current = await dependencies.catalog.get(orgId, actor, request.params.id);
+        if (!current || !canAccessProduct(actor, current)) throw new AppError('NOT_FOUND', 404, 'Product not found');
+        assertMarketPriceChange(actor, input.variants, current.variants);
+      }
       const product = await dependencies.catalog.update(orgId, actor, request.params.id, input);
       if (!product || !canAccessProduct(actor, product)) {
         throw new AppError('NOT_FOUND', 404, 'Product not found');

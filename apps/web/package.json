@@ -11,6 +11,7 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
+    "@gnm/commerce": "workspace:*",
     "@gnm/shared": "workspace:*",
     "html-react-parser": "^6.1.10",
     "next": "latest",

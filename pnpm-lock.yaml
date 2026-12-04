@@ -75,6 +75,9 @@ importers:
 
   apps/web:
     dependencies:
+      '@gnm/commerce':
+        specifier: workspace:*
+        version: link:../../packages/commerce
       '@gnm/shared':
         specifier: workspace:*
         version: link:../../packages/shared

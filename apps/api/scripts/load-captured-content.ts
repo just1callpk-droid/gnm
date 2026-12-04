@@ -24,6 +24,7 @@ if (!process.argv.includes('--commit')) throw new Error('Refusing to write witho
 const refresh = process.argv.includes('--refresh');
 const SLUG = /^[a-z0-9]+(?:-{1,2}[a-z0-9]+)*$/;
 const BATCH = 200;
+const clip = (value: string, max: number) => (value.length <= max ? value : `${value.slice(0, max - 1).replace(/\s+\S*$/, '')}…`);
 
 const pages = JSON.parse(
   await readFile(resolve(import.meta.dirname, '../../../data/content-import.json'), 'utf8'),
@@ -41,8 +42,9 @@ try {
         title: page.title.slice(0, 300),
         body: page.body,
         status: 'PUBLISHED' as const,
-        seoTitle: page.seoTitle,
-        seoDescription: page.seoDescription,
+        // Same limits as the admin page editor, so imported pages stay editable there.
+        seoTitle: clip(page.seoTitle, 70),
+        seoDescription: clip(page.seoDescription, 180),
         updatedAt: at,
       };
       return [{

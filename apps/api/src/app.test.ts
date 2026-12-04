@@ -106,6 +106,7 @@ async function resolveSession(token: string): Promise<Session | null> {
   if (token === 'org-a-manager') return { orgId: 'org_a', actor: manager };
   if (token === 'org-b-manager') return { orgId: 'org_b', actor: manager };
   if (token === 'org-a-viewer') return { orgId: 'org_a', actor: viewer };
+  if (token === 'org-a-pricer') return { orgId: 'org_a', actor: { ...manager, userId: 'user_pricer', permissions: [...manager.permissions, 'pricing.manage'] } };
   return null;
 }
 
@@ -210,6 +211,28 @@ describe('commerce API', () => {
       headers: { authorization: 'Bearer scoped-manager' },
     });
     expect(hiddenResponse.statusCode).toBe(404);
+    await app.close();
+  });
+
+  it('requires pricing.manage to set or clear per-market prices', async () => {
+    const app = await buildApp({ catalog: createCatalog(), resolveSession });
+    const withOverride = [{ ...productInput.variants[0]!, sku: 'AEFLRSKPBQRG02', marketPrices: [{ marketCode: 'PK', amountMinor: 450000, currency: 'PKR' }] }];
+
+    const denied = await app.inject({ method: 'PATCH', url: '/api/v1/products/product_a', headers: { authorization: 'Bearer org-a-manager' }, payload: { variants: withOverride } });
+    expect(denied.statusCode).toBe(403);
+    const deniedCreate = await app.inject({ method: 'POST', url: '/api/v1/products', headers: { authorization: 'Bearer org-a-manager' }, payload: { ...productInput, variants: [{ ...productInput.variants[0]!, marketPrices: withOverride[0]!.marketPrices }] } });
+    expect(deniedCreate.statusCode).toBe(403);
+
+    const allowed = await app.inject({ method: 'PATCH', url: '/api/v1/products/product_a', headers: { authorization: 'Bearer org-a-pricer' }, payload: { variants: withOverride } });
+    expect(allowed.statusCode).toBe(200);
+    expect(allowed.json().data.variants[0].marketPrices).toEqual([{ marketCode: 'PK', amountMinor: 450000, currency: 'PKR' }]);
+
+    // Replacing variants without the overrides would clear them: also a pricing change.
+    const clearing = await app.inject({ method: 'PATCH', url: '/api/v1/products/product_a', headers: { authorization: 'Bearer org-a-manager' }, payload: { variants: [{ ...withOverride[0]!, marketPrices: [] }] } });
+    expect(clearing.statusCode).toBe(403);
+    // Other edits stay open to catalog managers.
+    const title = await app.inject({ method: 'PATCH', url: '/api/v1/products/product_a', headers: { authorization: 'Bearer org-a-manager' }, payload: { title: 'Roses' } });
+    expect(title.statusCode).toBe(200);
     await app.close();
   });
 

@@ -257,7 +257,24 @@ export const productInputSchema = z.object({
 });
 export type ProductInput = z.infer<typeof productInputSchema>;
 
-export const productUpdateSchema = productInputSchema.partial();
+/**
+ * A partial update. Not `productInputSchema.partial()`: zod still applies `.default()` to omitted
+ * fields there, so a PATCH of `{ status }` would reset media, tags, description and so on.
+ */
+const productShape = productInputSchema.shape;
+export const productUpdateSchema = z.object({
+  title: productShape.title.optional(),
+  slug: productShape.slug.optional(),
+  description: productShape.description.unwrap().optional(),
+  status: productShape.status.unwrap().optional(),
+  productType: productShape.productType.unwrap().optional(),
+  vendor: productShape.vendor.unwrap().optional(),
+  tags: productShape.tags.unwrap().optional(),
+  storeIds: productShape.storeIds.unwrap().optional(),
+  personalizationFields: productShape.personalizationFields.unwrap().optional(),
+  variants: productShape.variants.optional(),
+  media: productShape.media.unwrap().optional(),
+});
 export type ProductUpdate = z.infer<typeof productUpdateSchema>;
 
 export const pricingMarketUpdateSchema = z.object({
