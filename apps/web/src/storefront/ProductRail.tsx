@@ -11,7 +11,7 @@ export interface RailTab {
 }
 
 /** Homepage product rail with the captured tab bar; cards are rendered on the server. */
-export function ProductRail({ title, background, tabs }: { title: string; background: string | null; tabs: RailTab[] }) {
+export function ProductRail({ title, background, tabs, viewAllLabel = 'View All' }: { title: string; background: string | null; tabs: RailTab[]; viewAllLabel?: string }) {
   const visibleTabs = tabs.filter((tab) => tab.cards.length > 0);
   const [active, setActive] = useState(0);
   const tab = visibleTabs[active] ?? visibleTabs[0];
@@ -26,7 +26,7 @@ export function ProductRail({ title, background, tabs }: { title: string; backgr
             </h2>
             {tab.viewAll ? (
               <Link href={tab.viewAll} className="flex items-center gap-2 py-1 text-[16px] leading-6 font-medium text-slate-900 whitespace-nowrap">
-                View All <span aria-hidden="true">›</span>
+                {viewAllLabel} <span aria-hidden="true" className="rtl:rotate-180">›</span>
               </Link>
             ) : null}
           </div>

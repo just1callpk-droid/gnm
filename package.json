@@ -18,7 +18,8 @@
     "media:migrate": "node --env-file=.env --import tsx apps/api/scripts/migrate-media-to-r2.ts --commit",
     "content:discover": "node scripts/discover-captured-content.mjs",
     "content:load": "node --env-file=.env --import tsx apps/api/scripts/load-captured-content.ts --commit",
-    "content:media": "node --env-file=.env --import tsx apps/api/scripts/migrate-content-media.ts --commit"
+    "content:media": "node --env-file=.env --import tsx apps/api/scripts/migrate-content-media.ts --commit",
+    "i18n:ar": "node --env-file=.env --import tsx apps/api/scripts/load-arabic-translations.ts --commit"
   },
   "devDependencies": {
     "turbo": "^2.11.9",

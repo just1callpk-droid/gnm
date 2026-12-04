@@ -1,4 +1,6 @@
 import { Element } from 'html-react-parser';
+import type { Locale } from '../lib/i18n';
+import { footerHtml as arabicFooterHtml } from './generated/ar/footer';
 import { footerHtml } from './generated/footer';
 import { CapturedHtml, hasClass, textOf, type Replacer } from './html';
 
@@ -18,8 +20,14 @@ function contact() {
 
 const lineClass = 'font-dmSans text-xs leading-4 tracking-normal text-white';
 
-export function StoreFooter() {
+const labels = {
+  en: { address: 'Address:', email: 'Email:', support: 'Support:', copyright: 'Copyright', rights: (year: number) => `Copyright © ${year} giftsnmoments. All rights reserved.` },
+  ar: { address: 'العنوان:', email: 'البريد الإلكتروني:', support: 'الدعم:', copyright: 'حقوق النشر', rights: (year: number) => `حقوق النشر © ${year} giftsnmoments. جميع الحقوق محفوظة.` },
+} satisfies Record<Locale, unknown>;
+
+export function StoreFooter({ locale = 'en' }: { locale?: Locale }) {
   const details = contact();
+  const label = labels[locale];
   const contactLine = (label: string, body: React.ReactNode | undefined) =>
     ((node: Element) => {
       if (node.name !== 'div' || !hasClass(node, 'gap-2')) return undefined;
@@ -36,19 +44,19 @@ export function StoreFooter() {
     }) satisfies Replacer;
 
   const replacers: Replacer[] = [
-    contactLine('Address:', details.address),
-    contactLine('Email:', details.email ? <a className="hover:underline" href={`mailto:${details.email}`}>{details.email}</a> : undefined),
-    contactLine('Support:', details.phone ? (
+    contactLine(label.address, details.address),
+    contactLine(label.email, details.email ? <a className="hover:underline" href={`mailto:${details.email}`}>{details.email}</a> : undefined),
+    contactLine(label.support, details.phone ? (
       <a className="hover:underline" href={`tel:${details.phone.replace(/[^\d+]/g, '')}`}><span dir="ltr">{details.phone}</span></a>
     ) : undefined),
     (node) =>
-      node.name === 'p' && textOf(node).trim().startsWith('Copyright')
-        ? <p className="font-dmSans text-xs text-white/60">Copyright © {new Date().getFullYear()} giftsnmoments. All rights reserved.</p>
+      node.name === 'p' && textOf(node).trim().startsWith(label.copyright)
+        ? <p className="font-dmSans text-xs text-white/60">{label.rights(new Date().getFullYear())}</p>
         : undefined,
   ];
   return (
     <footer>
-      <CapturedHtml html={footerHtml} replacers={replacers} />
+      <CapturedHtml html={locale === 'ar' ? arabicFooterHtml : footerHtml} replacers={replacers} />
     </footer>
   );
 }

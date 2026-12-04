@@ -1,4 +1,5 @@
 import { productSlugFromPath } from '@gnm/shared';
+import { apiLang, type Locale } from './i18n';
 import { formatPrice, type Market } from './market';
 
 export interface StorefrontProduct {
@@ -47,36 +48,44 @@ async function apiFetch<T>(path: string, revalidate = 300): Promise<T> {
   return payload.data;
 }
 
+function withLang(params: URLSearchParams, locale: Locale): URLSearchParams {
+  const lang = apiLang(locale);
+  if (lang) params.set('lang', lang);
+  return params;
+}
+
 export function listProducts(
   market: Market,
   limit = 24,
   filters: { query?: string; productType?: string } = {},
+  locale: Locale = 'en',
 ): Promise<StorefrontProduct[]> {
-  const params = new URLSearchParams({ limit: String(limit), market: market.code });
+  const params = withLang(new URLSearchParams({ limit: String(limit), market: market.code }), locale);
   if (filters.query) params.set('q', filters.query);
   if (filters.productType) params.set('productType', filters.productType);
   return apiFetch(`/storefront/products?${params.toString()}`, 60);
 }
 
 /** Products by capture path ("bahrain/red-roses") or slug, in the given order; unknown ones are skipped. */
-export async function productsByPaths(market: Market, paths: string[]): Promise<StorefrontProduct[]> {
+export async function productsByPaths(market: Market, paths: string[], locale: Locale = 'en'): Promise<StorefrontProduct[]> {
   const slugs = [...new Set(paths.map(productSlugFromPath).filter(Boolean))].slice(0, 60);
   if (slugs.length === 0) return [];
-  return apiFetch(`/storefront/products?${new URLSearchParams({ market: market.code, slugs: slugs.join(',') }).toString()}`);
+  return apiFetch(`/storefront/products?${withLang(new URLSearchParams({ market: market.code, slugs: slugs.join(',') }), locale).toString()}`);
 }
 
-export function getProduct(market: Market, path: string): Promise<StorefrontProduct> {
-  return apiFetch(`/storefront/products/${encodeURIComponent(productSlugFromPath(path))}?market=${market.code}`);
+export function getProduct(market: Market, path: string, locale: Locale = 'en'): Promise<StorefrontProduct> {
+  const params = withLang(new URLSearchParams({ market: market.code }), locale);
+  return apiFetch(`/storefront/products/${encodeURIComponent(productSlugFromPath(path))}?${params.toString()}`);
 }
 
-export function getCollection(market: Market, path: string, page = 1, pageSize = 48): Promise<CollectionPage> {
+export function getCollection(market: Market, path: string, page = 1, pageSize = 48, locale: Locale = 'en'): Promise<CollectionPage> {
   const params = new URLSearchParams({
     path,
     market: market.code,
     limit: String(pageSize),
     offset: String((Math.max(page, 1) - 1) * pageSize),
   });
-  return apiFetch(`/storefront/collections/by-path?${params.toString()}`);
+  return apiFetch(`/storefront/collections/by-path?${withLang(params, locale).toString()}`);
 }
 
 /** Kept for existing callers (cart/checkout); prefer formatPrice. */

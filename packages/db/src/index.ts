@@ -133,6 +133,8 @@ export interface StoredProduct {
   personalizationFields: unknown[];
   variants: unknown[];
   media: unknown[];
+  /** Shopper-facing text in other languages; English lives in the main fields. */
+  translations?: { ar?: { title?: string; description?: string } };
   source: {
     kind: 'CAPTURED_FNP' | 'CMS' | 'ERP';
     externalId?: string;
@@ -697,6 +699,7 @@ const productSchema = new mongoose.Schema(
     status: { type: String, enum: ['DRAFT', 'ACTIVE', 'ARCHIVED'], default: 'DRAFT' },
     productType: { type: String, default: '' },
     vendor: { type: String, default: 'giftsnmoments' },
+    translations: { ar: { title: String, description: String } },
     tags: [{ type: String }],
     storeIds: [{ type: String }],
     personalizationFields: [
@@ -1291,6 +1294,7 @@ export interface StoredCollection {
   description: string;
   /** Product slugs in display order. */
   productSlugs: string[];
+  translations?: { ar?: { title?: string; description?: string } };
   active: boolean;
   source: { kind: 'CAPTURED_FNP' | 'CMS'; sourcePath?: string; importedAt?: Date };
 }
@@ -1303,6 +1307,7 @@ const collectionSchema = new mongoose.Schema(
     title: { type: String, required: true },
     description: { type: String, default: '' },
     productSlugs: [{ type: String }],
+    translations: { ar: { title: String, description: String } },
     active: { type: Boolean, default: true },
     source: {
       kind: { type: String, enum: ['CAPTURED_FNP', 'CMS'], required: true },

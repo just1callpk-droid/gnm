@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { addToCart } from '../lib/cart';
+import { t, type Locale } from '../lib/i18n';
 
 interface PersonalizationField {
   key: string;
@@ -12,12 +13,14 @@ interface PersonalizationField {
   options: string[];
 }
 
-export function ProductPurchasePanel({ productId, variantSku, currency, fields }: {
+export function ProductPurchasePanel({ productId, variantSku, currency, fields, locale = 'en' }: {
   productId: string;
   variantSku: string;
   currency: string;
   fields: PersonalizationField[];
+  locale?: Locale;
 }) {
+  const text = t(locale);
   const router = useRouter();
   const [values, setValues] = useState<Record<string, string>>({});
   const [message, setMessage] = useState('');
@@ -25,18 +28,18 @@ export function ProductPurchasePanel({ productId, variantSku, currency, fields }
 
   async function submit(destination: 'cart' | 'checkout') {
     const missing = fields.find((field) => field.required && !values[field.key]?.trim());
-    if (missing) return setMessage(`${missing.label} is required.`);
+    if (missing) return setMessage(text.required(missing.label));
     setBusy(true);
     setMessage('');
     try {
       await addToCart({ productId, variantSku, currency, quantity: 1, personalization: values });
       if (destination === 'checkout') router.push('/checkout');
       else {
-        setMessage('Added to your bag.');
+        setMessage(text.added);
         window.dispatchEvent(new Event('gnm-cart-changed'));
       }
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Could not add this product.');
+      setMessage(error instanceof Error ? error.message : text.couldNotAdd);
     } finally {
       setBusy(false);
     }
@@ -56,7 +59,7 @@ export function ProductPurchasePanel({ productId, variantSku, currency, fields }
                 <textarea className={`${input} min-h-24`} maxLength={500} required={field.required} value={values[field.key] ?? ''} onChange={(event) => update(field.key, event.target.value)} />
               ) : field.type === 'SELECT' ? (
                 <select className={input} required={field.required} value={values[field.key] ?? ''} onChange={(event) => update(field.key, event.target.value)}>
-                  <option value="">Select</option>
+                  <option value="">{text.select}</option>
                   {field.options.map((option) => <option key={option}>{option}</option>)}
                 </select>
               ) : (
@@ -75,7 +78,7 @@ export function ProductPurchasePanel({ productId, variantSku, currency, fields }
             onClick={() => void submit('cart')}
             className="h-12 flex-1 rounded-[14px] border border-slate-900 bg-white font-semibold text-slate-900 cursor-pointer hover:bg-slate-50 active:scale-95 transition-transform"
           >
-            Add to Cart
+            {text.addToCart}
           </button>
           <button
             type="button"
@@ -83,7 +86,7 @@ export function ProductPurchasePanel({ productId, variantSku, currency, fields }
             onClick={() => void submit('checkout')}
             className="h-12 flex-1 rounded-[14px] bg-lime-600 font-semibold text-white cursor-pointer hover:bg-lime-700 active:scale-95 transition-transform"
           >
-            Buy Now
+            {text.buyNow}
           </button>
         </div>
       </div>
