@@ -365,6 +365,11 @@ export interface AdminCmsService {
   createPage(orgId: string, actor: Actor, input: Omit<ContentPageRecord, 'id' | 'updatedAt'>): Promise<ContentPageRecord>;
   updatePage(orgId: string, actor: Actor, input: { pageId: string } & Partial<Omit<ContentPageRecord, 'id' | 'updatedAt'>>): Promise<ContentPageRecord>;
   getPublishedPage(orgId: string, input: { slug: string; locale: string }): Promise<ContentPageRecord | null>;
+  /** Published pages whose slug starts with `${prefix}--` (e.g. blog posts), newest first, without bodies. */
+  listPublishedPages(orgId: string, input: { prefix: string; locale: string; limit: number; offset: number }): Promise<{
+    pages: Array<{ slug: string; title: string; excerpt: string; updatedAt?: string }>;
+    total: number;
+  }>;
   listRedirects(orgId: string, actor: Actor): Promise<RedirectRecord[]>;
   createRedirect(orgId: string, actor: Actor, input: Omit<RedirectRecord, 'id'>): Promise<RedirectRecord>;
   listAudit(orgId: string, actor: Actor, input: { limit: number }): Promise<AuditRecord[]>;
@@ -1245,6 +1250,24 @@ export async function buildApp(dependencies: AppDependencies) {
   }
 
   if (dependencies.cms && dependencies.resolveStorefront) {
+    app.get('/api/v1/storefront/pages', async (request) => {
+      const storefront = await dependencies.resolveStorefront!(storefrontHost(request));
+      if (!storefront) throw new AppError('STOREFRONT_NOT_FOUND', 404, 'Storefront not found');
+      const query = request.query as { prefix?: string; locale?: string; limit?: string; offset?: string };
+      if (!query.prefix || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(query.prefix) || query.prefix.length > 40) {
+        throw new AppError('INVALID_PREFIX', 400, 'A valid prefix is required');
+      }
+      const limit = Math.min(60, Math.max(1, Number.parseInt(query.limit ?? '24', 10) || 24));
+      const offset = Math.min(10_000, Math.max(0, Number.parseInt(query.offset ?? '0', 10) || 0));
+      return {
+        data: await dependencies.cms!.listPublishedPages(storefront.orgId, {
+          prefix: query.prefix,
+          locale: query.locale?.slice(0, 16) || 'en-AE',
+          limit,
+          offset,
+        }),
+      };
+    });
     app.get<{ Params: { slug: string } }>('/api/v1/storefront/pages/:slug', async (request) => {
       const storefront = await dependencies.resolveStorefront!(storefrontHost(request));
       if (!storefront) throw new AppError('STOREFRONT_NOT_FOUND', 404, 'Storefront not found');

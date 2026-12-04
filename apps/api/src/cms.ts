@@ -67,6 +67,34 @@ export function createMongoAdminCmsService(): AdminCmsService {
       return page ? mapPage(page) : null;
     },
 
+    async listPublishedPages(orgId, input) {
+      const filter = {
+        orgId,
+        locale: input.locale,
+        status: 'PUBLISHED' as const,
+        // The prefix is validated as [a-z0-9-] by the route, so it is safe inside a regex.
+        slug: { $regex: `^${input.prefix}--` },
+      };
+      const [pages, total] = await Promise.all([
+        ContentPage.find(filter)
+          .select({ slug: 1, title: 1, seoDescription: 1, updatedAt: 1 })
+          .sort({ updatedAt: -1, _id: -1 })
+          .skip(input.offset)
+          .limit(input.limit)
+          .lean(),
+        ContentPage.countDocuments(filter),
+      ]);
+      return {
+        pages: pages.map((page) => ({
+          slug: page.slug,
+          title: page.title,
+          excerpt: page.seoDescription ?? '',
+          ...(page.updatedAt ? { updatedAt: page.updatedAt.toISOString() } : {}),
+        })),
+        total,
+      };
+    },
+
     async listRedirects(orgId, actor) {
       requirePermission(actor, 'content.manage');
       return (await Redirect.find({ orgId }).sort({ createdAt: -1 }).lean()).map(mapRedirect);

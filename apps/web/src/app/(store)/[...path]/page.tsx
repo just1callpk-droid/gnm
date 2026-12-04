@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound, permanentRedirect, redirect } from 'next/navigation';
 import { getCollection, StorefrontNotFound, type CollectionPage } from '../../../lib/catalog';
-import { findContentPage, findRedirect, sanitizeCmsHtml } from '../../../lib/content';
+import { contentSlugFromPath, findContentPage, findRedirect, sanitizeCmsHtml } from '../../../lib/content';
 import { currentMarket } from '../../../lib/market-server';
 import { Pagination, ProductGrid } from '../../../storefront/ProductGrid';
 
@@ -33,7 +33,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   if (!path) return {};
   const result = await loadCollection(path, 1);
   if (result) return { title: `${result.collection.title} | giftsnmoments`, description: result.collection.description };
-  const page = await findContentPage(path.split('/').pop() ?? '');
+  const page = await findContentPage(contentSlugFromPath(path));
   return page ? { title: `${page.seoTitle ?? page.title} | giftsnmoments`, description: page.seoDescription ?? '' } : {};
 }
 
@@ -67,12 +67,15 @@ export default async function CatalogPage({ params, searchParams }: Props) {
     );
   }
 
-  const content = await findContentPage(path.split('/').pop() ?? '');
+  const content = await findContentPage(contentSlugFromPath(path));
   if (!content) notFound();
+  const html = sanitizeCmsHtml(content.body);
+  // Imported pages carry their own layout and heading; pages written in the admin get ours.
+  if (/<h1[\s>]/i.test(html)) return <div className="w-full bg-white" dangerouslySetInnerHTML={{ __html: html }} />;
   return (
     <article className="mx-auto max-w-3xl px-4 py-10 font-dmSans text-slate-700">
       <h1 className="mb-6 text-[1.75rem] font-semibold text-slate-900">{content.title}</h1>
-      <div className="store-prose" dangerouslySetInnerHTML={{ __html: sanitizeCmsHtml(content.body) }} />
+      <div className="store-prose" dangerouslySetInnerHTML={{ __html: html }} />
     </article>
   );
 }

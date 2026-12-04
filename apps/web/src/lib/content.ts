@@ -23,6 +23,22 @@ export function findContentPage(slug: string) {
   );
 }
 
+export interface ContentListing {
+  pages: Array<{ slug: string; title: string; excerpt: string; updatedAt?: string }>;
+  total: number;
+}
+
+/** Published pages under a section such as `blog` (slugs `blog--...`), newest first. */
+export function listContentPages(prefix: string, page: number, pageSize: number) {
+  const params = new URLSearchParams({ prefix, limit: String(pageSize), offset: String((page - 1) * pageSize) });
+  return optional<ContentListing>(`/storefront/pages?${params.toString()}`);
+}
+
+/** Content slugs follow the product convention: /blog/some-post -> blog--some-post. */
+export function contentSlugFromPath(path: string): string {
+  return path.replace(/^\/+/, '').split('/').join('--');
+}
+
 /** Removes active content from CMS HTML before rendering it. */
 export function sanitizeCmsHtml(value: string): string {
   return value

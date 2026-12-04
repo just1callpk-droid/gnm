@@ -17,7 +17,7 @@ const storeRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const cloneRoot = resolve(storeRoot, '..');
 const outDir = join(storeRoot, 'apps/web/src/storefront/generated');
 
-function bodyOf(html) {
+export function bodyOf(html) {
   return html
     .slice(html.indexOf('<body'))
     .replace(/<script[\s\S]*?<\/script>/gi, '')
@@ -27,7 +27,7 @@ function bodyOf(html) {
 }
 
 /** Returns the balanced element that starts at `start` (an opening tag). */
-function elementAt(html, start) {
+export function elementAt(html, start) {
   const expression = /<(\/?)([a-zA-Z][a-zA-Z0-9]*)\b[^>]*?(\/?)>/g;
   expression.lastIndex = start;
   const voids = new Set(['img', 'br', 'input', 'meta', 'link', 'source', 'hr', 'path', 'circle', 'rect', 'line', 'polyline', 'polygon', 'stop', 'use', 'col', 'wbr']);
@@ -64,7 +64,7 @@ export function localPath(href) {
   return `/${withoutHtml.replace(/^\/+/, '')}`;
 }
 
-function rewrite(html) {
+export function rewrite(html) {
   return html
     .replace(/\s(?:target|data-nimg|draggable)="[^"]*"/g, '')
     .replace(/href="([^"#?]*)(#[^"]*)?"/g, (whole, href, hash = '') => {
@@ -77,7 +77,8 @@ function rewrite(html) {
     .replace(/(?:\.\.\/|\.\/)*_storage\.googleapis\.com\//g, 'https://storage.googleapis.com/')
     .replace(/FNP\s+Logo/gi, 'giftsnmoments')
     .replace(/Ferns\s+(?:n|N|&amp;|&)\s+Petals/gi, 'giftsnmoments')
-    .replace(/\bFNP\.ae\b/gi, 'giftsnmoments')
+    // Text only: a host such as static-assets-prod.fnp.ae or https://fnp.ae must keep working.
+    .replace(/(?<![\w./@-])FNP\.ae\b/gi, 'giftsnmoments')
     .replace(/\bFNP\b/g, 'giftsnmoments')
     // Any remaining brand logo image (e.g. the footer's) becomes ours.
     .replace(/(<img alt="giftsnmoments"[^>]*?\ssrc=")[^"]+"/g, '$1/gnm-logo.png"')

@@ -22,3 +22,10 @@ export function CapturedHtml({ html, replacers = [] }: { html: string; replacers
 }
 
 export const hasClass = (node: Element, value: string) => (node.attribs.class ?? '').split(/\s+/).includes(value);
+
+/** Plain text of a parsed node, for matching captured blocks by their wording. */
+export function textOf(node: DOMNode): string {
+  if (node.type === 'text') return (node as unknown as { data: string }).data;
+  if (node instanceof Element) return node.children.map((child) => textOf(child as DOMNode)).join('');
+  return '';
+}

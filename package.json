@@ -15,7 +15,10 @@
     "admin:bootstrap": "node --env-file=.env --import tsx apps/api/scripts/bootstrap-admin.ts",
     "catalog:import": "node scripts/discover-captured-products.mjs --write",
     "catalog:load": "node --env-file=.env --import tsx apps/api/scripts/load-captured-catalog.ts --commit",
-    "media:migrate": "node --env-file=.env --import tsx apps/api/scripts/migrate-media-to-r2.ts --commit"
+    "media:migrate": "node --env-file=.env --import tsx apps/api/scripts/migrate-media-to-r2.ts --commit",
+    "content:discover": "node scripts/discover-captured-content.mjs",
+    "content:load": "node --env-file=.env --import tsx apps/api/scripts/load-captured-content.ts --commit",
+    "content:media": "node --env-file=.env --import tsx apps/api/scripts/migrate-content-media.ts --commit"
   },
   "devDependencies": {
     "turbo": "^2.11.9",
