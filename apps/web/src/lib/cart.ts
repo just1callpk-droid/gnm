@@ -41,9 +41,20 @@ function identity(): StoredCartIdentity | null {
   if (!raw) return null;
   try {
     return JSON.parse(raw) as StoredCartIdentity;
-  } catch {
-    window.localStorage.removeItem(identityKey);
-    return null;
+  } catch (error) {
+    // Forget the cart only when the API says it is gone; network errors and aborted requests
+    // (e.g. a navigation during the fetch) must not drop the shopper's bag.
+    if (error instanceof StoreRequestError && [401, 403, 404].includes(error.status)) {
+      window.localStorage.removeItem(identityKey);
+      return null;
+    }
+    throw error;
+  }
+}
+
+class StoreRequestError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
   }
 }
 
@@ -58,7 +69,7 @@ async function request<T>(path: string, init: RequestInit = {}, token?: string):
     },
   });
   const payload = (await response.json()) as { data?: T; error?: { message: string } };
-  if (!response.ok || !payload.data) throw new Error(payload.error?.message ?? 'Store request failed');
+  if (!response.ok || !payload.data) throw new StoreRequestError(payload.error?.message ?? 'Store request failed', response.status);
   return payload.data;
 }
 
@@ -67,7 +78,7 @@ async function ensureCart(currency: string): Promise<StoredCartIdentity> {
   if (current?.currency === currency) return current;
   const created = await request<CartView & { token: string }>('/storefront/carts', {
     method: 'POST',
-    body: JSON.stringify({ currency, marketCode: 'UAE' }),
+    body: JSON.stringify({ currency, marketCode: currency === 'PKR' ? 'PK' : 'AE' }),
   });
   const next = { id: created.id, token: created.token, currency: created.currency };
   window.localStorage.setItem(identityKey, JSON.stringify(next));
@@ -94,9 +105,14 @@ export async function loadCart(): Promise<CartView | null> {
   if (!cart) return null;
   try {
     return await request(`/storefront/carts/${cart.id}`, {}, cart.token);
-  } catch {
-    window.localStorage.removeItem(identityKey);
-    return null;
+  } catch (error) {
+    // Forget the cart only when the API says it is gone; network errors and aborted requests
+    // (e.g. a navigation during the fetch) must not drop the shopper's bag.
+    if (error instanceof StoreRequestError && [401, 403, 404].includes(error.status)) {
+      window.localStorage.removeItem(identityKey);
+      return null;
+    }
+    throw error;
   }
 }
 

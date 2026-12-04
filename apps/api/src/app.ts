@@ -3,7 +3,7 @@ import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import { z } from 'zod';
 import { priceVariantForMarket, resolveMarketPrice, type MarketPricing } from '@gnm/commerce';
-import { loadPricingMarket, Product, type StoredProduct } from '@gnm/db';
+import { Collection, loadPricingMarket, Product, type StoredProduct } from '@gnm/db';
 import type { AdminPricingService } from './pricing.js';
 import {
   AppError,
@@ -11,6 +11,7 @@ import {
   marketCodeSchema,
   productInputSchema,
   productVariantSchema,
+  productSlugSchema,
   pricingMarketUpdateSchema,
   productUpdateSchema,
   requirePermission,
@@ -690,10 +691,25 @@ const referralCreateSchema = z.object({
 export interface StorefrontCatalogService {
   list(
     orgId: string,
-    input: { limit: number; marketCode: string; query?: string; productType?: string },
+    input: { limit: number; marketCode: string; query?: string; productType?: string; slugs?: string[] },
   ): Promise<CatalogProduct[]>;
   getBySlug(orgId: string, slug: string, marketCode: string): Promise<CatalogProduct | null>;
+  getCollection(
+    orgId: string,
+    path: string,
+    marketCode: string,
+    page: { limit: number; offset: number },
+  ): Promise<StorefrontCollectionPage | null>;
 }
+
+export interface StorefrontCollectionPage {
+  collection: { slug: string; path: string; title: string; description: string };
+  products: CatalogProduct[];
+  total: number;
+}
+
+/** Storefront collection paths: lowercase URL segments, e.g. "/flowers/for-bride". */
+const collectionPathSchema = z.string().max(200).regex(/^(?:\/[a-z0-9]+(?:-[a-z0-9]+)*)+$/);
 
 function toCatalogProduct(document: {
   _id: { toString(): string };
@@ -838,6 +854,17 @@ export function createMongoStorefrontCatalogService(): StorefrontCatalogService 
       const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const query = input.query ? new RegExp(escape(input.query), 'i') : null;
       const productType = input.productType ? new RegExp(`^${escape(input.productType)}$`, 'i') : null;
+      if (input.slugs) {
+        const [market, documents] = await Promise.all([
+          loadPricingMarket(orgId, input.marketCode),
+          Product.find({ orgId, status: 'ACTIVE', slug: { $in: input.slugs } }).lean(),
+        ]);
+        const bySlug = new Map(documents.map((document) => [document.slug, document]));
+        return input.slugs
+          .map((slug) => bySlug.get(slug))
+          .filter((document): document is NonNullable<typeof document> => Boolean(document))
+          .map((document) => toStorefrontProduct(document, market));
+      }
       const [market, documents] = await Promise.all([
         loadPricingMarket(orgId, input.marketCode),
         Product.find({
@@ -858,6 +885,31 @@ export function createMongoStorefrontCatalogService(): StorefrontCatalogService 
         Product.findOne({ orgId, slug, status: 'ACTIVE' }).lean(),
       ]);
       return document ? toStorefrontProduct(document, market) : null;
+    },
+    async getCollection(orgId, path, marketCode, page) {
+      const [market, collection] = await Promise.all([
+        loadPricingMarket(orgId, marketCode),
+        Collection.findOne({ orgId, path, active: true }).lean(),
+      ]);
+      if (!collection) return null;
+      const slugs = collection.productSlugs.slice(page.offset, page.offset + page.limit);
+      const documents = slugs.length
+        ? await Product.find({ orgId, slug: { $in: slugs }, status: 'ACTIVE' }).lean()
+        : [];
+      const bySlug = new Map(documents.map((document) => [document.slug, document]));
+      return {
+        collection: {
+          slug: collection.slug,
+          path: collection.path,
+          title: collection.title,
+          description: collection.description,
+        },
+        products: slugs
+          .map((slug) => bySlug.get(slug))
+          .filter((document): document is NonNullable<typeof document> => Boolean(document))
+          .map((document) => toStorefrontProduct(document, market)),
+        total: collection.productSlugs.length,
+      };
     },
   };
 }
@@ -1057,17 +1109,34 @@ export async function buildApp(dependencies: AppDependencies) {
     app.get('/api/v1/storefront/products', async (request) => {
       const storefront = await dependencies.resolveStorefront!(storefrontHost(request));
       if (!storefront) throw new AppError('STOREFRONT_NOT_FOUND', 404, 'Storefront not found');
-      const query = request.query as { limit?: string; q?: string; productType?: string; market?: string };
+      const query = request.query as { limit?: string; q?: string; productType?: string; market?: string; slugs?: string };
       const limit = Math.min(Math.max(Number.parseInt(query.limit ?? '24', 10) || 24, 1), 100);
       const marketCode = storefrontMarket(query.market);
+      const slugs = query.slugs === undefined
+        ? undefined
+        : z.array(productSlugSchema).min(1).max(60).parse([...new Set(query.slugs.split(','))]);
       return {
         data: await dependencies.storefrontCatalog!.list(storefront.orgId, {
           limit,
           marketCode,
+          ...(slugs ? { slugs } : {}),
           ...(query.q ? { query: query.q.slice(0, 100) } : {}),
           ...(query.productType ? { productType: query.productType.slice(0, 100) } : {}),
         }),
       };
+    });
+
+    app.get('/api/v1/storefront/collections/by-path', async (request) => {
+      const storefront = await dependencies.resolveStorefront!(storefrontHost(request));
+      if (!storefront) throw new AppError('STOREFRONT_NOT_FOUND', 404, 'Storefront not found');
+      const query = request.query as { path?: string; market?: string; limit?: string; offset?: string };
+      const path = collectionPathSchema.parse(query.path);
+      const marketCode = storefrontMarket(query.market);
+      const limit = Math.min(Math.max(Number.parseInt(query.limit ?? '48', 10) || 48, 1), 100);
+      const offset = Math.min(Math.max(Number.parseInt(query.offset ?? '0', 10) || 0, 0), 10_000);
+      const page = await dependencies.storefrontCatalog!.getCollection(storefront.orgId, path, marketCode, { limit, offset });
+      if (!page) throw new AppError('NOT_FOUND', 404, 'Collection not found');
+      return { data: page };
     });
 
     app.get<{ Params: { slug: string } }>('/api/v1/storefront/products/:slug', async (request) => {

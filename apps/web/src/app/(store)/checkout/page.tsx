@@ -2,8 +2,8 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
-import { checkoutCart, loadCart, type CartView } from '../../lib/cart';
-import { formatMoney } from '../../lib/catalog';
+import { checkoutCart, loadCart, type CartView } from '../../../lib/cart';
+import { formatMoney } from '../../../lib/catalog';
 
 export default function CheckoutPage() {
   const router = useRouter();

@@ -11,12 +11,18 @@ const unusedCatalog: CatalogService = {
 function recordingCatalog(calls: Array<{ method: string; orgId: string; marketCode: string }>): StorefrontCatalogService {
   return {
     async list(orgId, input) {
-      calls.push({ method: 'list', orgId, marketCode: input.marketCode });
+      calls.push({ method: input.slugs ? `list:${input.slugs.join(',')}` : 'list', orgId, marketCode: input.marketCode });
       return [];
     },
     async getBySlug(orgId, _slug, marketCode) {
       calls.push({ method: 'get', orgId, marketCode });
       return null;
+    },
+    async getCollection(orgId, path, marketCode, page) {
+      calls.push({ method: `collection:${path}:${page.limit}:${page.offset}`, orgId, marketCode });
+      return path === '/roses'
+        ? { collection: { slug: 'roses', path: '/roses', title: 'Roses', description: '' }, products: [], total: 0 }
+        : null;
     },
   };
 }
@@ -70,6 +76,60 @@ describe('storefront market pricing routes', () => {
     });
     expect(response.statusCode).toBe(400);
     expect(calls).toEqual([]);
+    await app.close();
+  });
+
+  it('serves a collection by path with market pricing and bounded paging', async () => {
+    const calls: Array<{ method: string; orgId: string; marketCode: string }> = [];
+    const app = await appWith(calls);
+    const found = await app.inject({
+      method: 'GET',
+      url: '/api/v1/storefront/collections/by-path?path=%2Froses&market=PK&limit=500&offset=-4',
+      headers: { 'x-storefront-domain': 'shop.pk' },
+    });
+    expect(found.statusCode).toBe(200);
+    expect(found.json().data.collection.slug).toBe('roses');
+    const missing = await app.inject({
+      method: 'GET',
+      url: '/api/v1/storefront/collections/by-path?path=%2Fnope',
+      headers: { 'x-storefront-domain': 'shop.pk' },
+    });
+    expect(missing.statusCode).toBe(404);
+    const invalid = await app.inject({
+      method: 'GET',
+      url: '/api/v1/storefront/collections/by-path?path=roses%3Cscript%3E',
+      headers: { 'x-storefront-domain': 'shop.pk' },
+    });
+    expect(invalid.statusCode).toBe(400);
+    expect(calls).toEqual([
+      { method: 'collection:/roses:100:0', orgId: 'org_a', marketCode: 'PK' },
+      { method: 'collection:/nope:48:0', orgId: 'org_a', marketCode: 'AE' },
+    ]);
+    await app.close();
+  });
+
+  it('fetches an explicit product list by slug, normalised and bounded', async () => {
+    const calls: Array<{ method: string; orgId: string; marketCode: string }> = [];
+    const app = await appWith(calls);
+    const ok = await app.inject({
+      method: 'GET',
+      url: '/api/v1/storefront/products?market=PK&slugs=red-roses,bahrain--red-roses,red-roses',
+      headers: { 'x-storefront-domain': 'shop.pk' },
+    });
+    expect(ok.statusCode).toBe(200);
+    const tooMany = await app.inject({
+      method: 'GET',
+      url: `/api/v1/storefront/products?slugs=${Array.from({ length: 61 }, (_, index) => `p${index}`).join(',')}`,
+      headers: { 'x-storefront-domain': 'shop.pk' },
+    });
+    const invalid = await app.inject({
+      method: 'GET',
+      url: '/api/v1/storefront/products?slugs=Red%20Roses',
+      headers: { 'x-storefront-domain': 'shop.pk' },
+    });
+    expect(tooMany.statusCode).toBe(400);
+    expect(invalid.statusCode).toBe(400);
+    expect(calls).toEqual([{ method: 'list:red-roses,bahrain--red-roses', orgId: 'org_a', marketCode: 'PK' }]);
     await app.close();
   });
 });

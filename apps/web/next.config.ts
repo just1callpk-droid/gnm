@@ -15,18 +15,6 @@ const config: NextConfig = {
       ],
     }];
   },
-  async rewrites() {
-    return {
-      beforeFiles: [],
-      afterFiles: [],
-      fallback: [
-        {
-          source: '/_next/static/:path*',
-          destination: '/reference-assets/_next/static/:path*',
-        },
-      ],
-    };
-  },
   images: {
     remotePatterns: [
       // Product media in Cloudflare R2 (public development URL; swap for the custom media domain later).
