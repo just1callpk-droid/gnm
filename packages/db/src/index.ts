@@ -735,6 +735,8 @@ const productSchema = new mongoose.Schema(
         _id: false,
         sourceUrl: String,
         storageKey: String,
+        /** Where the image was copied from before moving to our storage. */
+        originUrl: String,
         alt: String,
         position: Number,
       },

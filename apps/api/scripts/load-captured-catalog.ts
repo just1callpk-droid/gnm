@@ -43,6 +43,11 @@ const [products, collections] = await Promise.all([
   readFile(resolve('data/collections-import.json'), 'utf8').then((text) => JSON.parse(text) as CapturedCollection[]),
 ]);
 
+// Images already copied to R2 (pnpm media:migrate) keep pointing at R2 on reload.
+const copiedMedia = await readFile(resolve('data/media-migration.json'), 'utf8')
+  .then((text) => JSON.parse(text) as Record<string, { key: string; publicUrl: string }>)
+  .catch(() => ({}) as Record<string, { key: string; publicUrl: string }>);
+
 await connectDatabase(mongoUri);
 const importedAt = new Date();
 const slugByExternalId = new Map<string, string>();
@@ -60,7 +65,11 @@ for (const source of products) {
     tags: source.collections.slice(0, 50),
     variants: source.variants,
     personalizationFields: source.personalizationFields,
-    media: source.media.map(({ sourceUrl, alt, position }) => ({ sourceUrl, alt, position })),
+    media: source.media.map(({ sourceUrl, alt, position }) => ({
+      sourceUrl: copiedMedia[sourceUrl]?.publicUrl ?? sourceUrl,
+      alt,
+      position,
+    })),
   });
   if (!parsed.success) {
     rejected.push({ slug: source.slug, issue: parsed.error.issues[0]?.message ?? 'invalid' });
@@ -73,6 +82,11 @@ for (const source of products) {
       update: {
         $set: {
           ...parsed.data,
+          media: parsed.data.media.map((item, index) => {
+            const origin = source.media[index]?.sourceUrl;
+            const copied = origin ? copiedMedia[origin] : undefined;
+            return copied ? { ...item, storageKey: copied.key, originUrl: origin } : item;
+          }),
           source: { kind: 'CAPTURED_FNP', externalId: source.externalId, sourcePath: source.source.sourcePath, importedAt },
         },
         $setOnInsert: { orgId },

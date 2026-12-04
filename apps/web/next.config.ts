@@ -29,6 +29,8 @@ const config: NextConfig = {
   },
   images: {
     remotePatterns: [
+      // Product media in Cloudflare R2 (public development URL; swap for the custom media domain later).
+      { protocol: 'https', hostname: '*.r2.dev' },
       { protocol: 'https', hostname: 'static-assets-prod.fnp.ae' },
       { protocol: 'https', hostname: 'www.fnp.ae' },
     ],

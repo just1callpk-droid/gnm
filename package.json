@@ -14,7 +14,8 @@
     "store:bootstrap": "node --env-file=.env --import tsx apps/api/scripts/bootstrap-store.ts --commit",
     "admin:bootstrap": "node --env-file=.env --import tsx apps/api/scripts/bootstrap-admin.ts",
     "catalog:import": "node scripts/discover-captured-products.mjs --write",
-    "catalog:load": "node --env-file=.env --import tsx apps/api/scripts/load-captured-catalog.ts --commit"
+    "catalog:load": "node --env-file=.env --import tsx apps/api/scripts/load-captured-catalog.ts --commit",
+    "media:migrate": "node --env-file=.env --import tsx apps/api/scripts/migrate-media-to-r2.ts --commit"
   },
   "devDependencies": {
     "turbo": "^2.11.9",
