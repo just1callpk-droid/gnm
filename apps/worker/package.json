@@ -12,6 +12,7 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
+    "@gnm/commerce": "workspace:*",
     "@gnm/db": "workspace:*",
     "@gnm/integrations": "workspace:*",
     "@gnm/shared": "workspace:*",

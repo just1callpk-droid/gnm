@@ -251,3 +251,34 @@ export function createR2PresignedUpload(
     expiresAt: new Date(now.getTime() + expiresInSeconds * 1000).toISOString(),
   };
 }
+
+export interface ExchangeRateSnapshot {
+  source: string;
+  /** Units of each currency per 1 base unit, as decimal strings (6 places). */
+  rates: Record<string, string>;
+}
+
+/**
+ * Fetches daily reference rates for `base` from the free open.er-api.com feed (no API key).
+ * Rates are returned as strings so callers convert them to integer micros, never doing money math on floats.
+ */
+export async function fetchExchangeRates(base: string, fetchImpl: typeof fetch = fetch): Promise<ExchangeRateSnapshot> {
+  if (!/^[A-Z]{3}$/.test(base)) throw new AppError('INVALID_CURRENCY', 400, 'Base currency must be an ISO code');
+  const response = await fetchImpl(`https://open.er-api.com/v6/latest/${base}`, {
+    signal: AbortSignal.timeout(10_000),
+    headers: { accept: 'application/json' },
+  });
+  if (!response.ok) throw new AppError('EXCHANGE_RATE_FETCH_FAILED', 502, 'Exchange rate feed is unavailable');
+  const body = (await response.json()) as { result?: unknown; rates?: unknown };
+  if (body.result !== 'success' || !body.rates || typeof body.rates !== 'object') {
+    throw new AppError('EXCHANGE_RATE_FETCH_FAILED', 502, 'Exchange rate feed returned an unexpected response');
+  }
+  const rates: Record<string, string> = {};
+  for (const [currency, value] of Object.entries(body.rates as Record<string, unknown>)) {
+    if (/^[A-Z]{3}$/.test(currency) && typeof value === 'number' && Number.isFinite(value) && value > 0) {
+      rates[currency] = value.toFixed(6);
+    }
+  }
+  return { source: 'open.er-api.com', rates };
+}
+export * from './email.js';

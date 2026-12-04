@@ -25,6 +25,8 @@
   },
   "devDependencies": {
     "@types/node": "^22.20.5",
+    "mongodb-memory-server": "11.3.0",
+    "mongoose": "^9.13.1",
     "tsup": "^9.0.0",
     "tsx": "^4.23.15",
     "typescript": "~5.9.3",

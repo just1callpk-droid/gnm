@@ -15,7 +15,5 @@ design-qa-evidence/
 design-qa.md
 next-env.d.ts
 data/
-scripts/discover-captured-products.mjs
-scripts/load-captured-products.ts
 .vercel
 .env*

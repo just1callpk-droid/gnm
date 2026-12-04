@@ -17,6 +17,7 @@ import {
   DisabledPasswordResetNotifier,
 } from './auth.js';
 import { readConfig } from './config.js';
+import { createMongoAdminPricingService } from './pricing.js';
 import { createMongoCheckoutService } from './checkout.js';
 import { createMongoAdminOperationsService } from './operations.js';
 import { createMongoCustomerAuthService } from './customer-auth.js';
@@ -87,6 +88,7 @@ const app = await buildApp({
   customers: createMongoAdminCustomerService(),
   cms: createMongoAdminCmsService(),
   markets: createMongoAdminMarketService(),
+  pricing: createMongoAdminPricingService(),
   marketing: createMongoAdminMarketingService(),
   seo: createMongoStorefrontSeoService(),
   feeds: createMongoStorefrontFeedService(),

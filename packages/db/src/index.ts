@@ -173,6 +173,8 @@ export interface StoredOrder {
     unitPriceMinor: number;
     totalMinor: number;
     personalization: Record<string, string>;
+    /** True when checkout reserved stock for this line (tracked variants only). */
+    inventoryReserved?: boolean;
   }>;
   totals: {
     subtotalMinor: number;
@@ -183,13 +185,34 @@ export interface StoredOrder {
   };
   customer: { email: string; name: string; phone: string };
   shippingAddress: { country: string; city: string; line1: string; postalCode?: string };
+  delivery?: {
+    /** Local delivery date, YYYY-MM-DD. */
+    date: string;
+    slotCode?: string;
+    sameDay: boolean;
+    policyId: string;
+    zoneName: string;
+  };
+  giftMessage?: string;
+  /** Discount instruments claimed at checkout, so cancellation can give them back. */
+  discounts?: {
+    promotionId?: string;
+    giftCardId?: string;
+    giftCardMinor?: number;
+    referralId?: string;
+    restoredAt?: Date;
+  };
   payment: {
     provider: string;
     status: string;
     externalId?: string;
     checkoutUrl?: string;
     refundedMinor?: number;
+    /** Unpaid online orders are cancelled and their stock released after this time. */
+    expiresAt?: Date;
   };
+  /** Set when an order needs a human decision, e.g. money arrived after the order was cancelled. */
+  attention?: 'PAID_AFTER_CANCELLATION' | 'INVENTORY_SHORTFALL';
   statusHistory: Array<{ status: string; at: Date; actorId: string; note?: string }>;
   inventoryReleasedAt?: Date;
   inventoryCommittedAt?: Date;
@@ -277,9 +300,33 @@ export interface StoredDeliveryPolicy {
     sameDaySurchargeMinor: number;
     cutoffLocalHour: number;
     freeDeliveryAboveMinor?: number;
+    slots?: DeliverySlot[];
   }>;
   timezoneOffsetMinutes: number;
+  /** How many days ahead a customer may schedule delivery (0 = today only). */
+  maxAdvanceDays?: number;
   active: boolean;
+}
+
+export interface DeliverySlot {
+  code: string;
+  label: string;
+  /** Local hour the slot starts (0-23); a same-day slot must start after the current local hour. */
+  startHour: number;
+  endHour: number;
+  surchargeMinor: number;
+  /** Maximum orders per date; omitted means unlimited. */
+  capacity?: number;
+}
+
+export interface StoredDeliverySlotBooking {
+  _id: mongoose.Types.ObjectId;
+  orgId: string;
+  policyId: string;
+  zoneName: string;
+  date: string;
+  slotCode: string;
+  booked: number;
 }
 
 export interface StoredTaxRule {
@@ -671,6 +718,14 @@ const productSchema = new mongoose.Schema(
           currency: { type: String, required: true },
         },
         compareAt: { amountMinor: Number, currency: String },
+        marketPrices: [
+          {
+            _id: false,
+            marketCode: { type: String, required: true },
+            amountMinor: { type: Number, required: true },
+            currency: { type: String, required: true },
+          },
+        ],
         optionValues: { type: Map, of: String },
         inventoryTracked: { type: Boolean, default: false },
       },
@@ -787,6 +842,7 @@ const orderSchema = new mongoose.Schema(
         unitPriceMinor: Number,
         totalMinor: Number,
         personalization: { type: Map, of: String },
+        inventoryReserved: { type: Boolean, default: false },
       },
     ],
     totals: {
@@ -798,13 +854,38 @@ const orderSchema = new mongoose.Schema(
     },
     customer: { email: String, name: String, phone: String },
     shippingAddress: { country: String, city: String, line1: String, postalCode: String },
+    delivery: {
+      type: {
+        _id: false,
+        date: String,
+        slotCode: String,
+        sameDay: Boolean,
+        policyId: String,
+        zoneName: String,
+      },
+      default: undefined,
+    },
+    giftMessage: String,
+    discounts: {
+      type: {
+        _id: false,
+        promotionId: String,
+        giftCardId: String,
+        giftCardMinor: Number,
+        referralId: String,
+        restoredAt: Date,
+      },
+      default: undefined,
+    },
     payment: {
       provider: String,
       status: String,
       externalId: String,
       checkoutUrl: String,
       refundedMinor: { type: Number, default: 0, min: 0 },
+      expiresAt: Date,
     },
+    attention: { type: String, enum: ['PAID_AFTER_CANCELLATION', 'INVENTORY_SHORTFALL'] },
     statusHistory: [
       { _id: false, status: String, at: Date, actorId: String, note: String },
     ],
@@ -816,6 +897,25 @@ const orderSchema = new mongoose.Schema(
 orderSchema.plugin(tenantPlugin);
 orderSchema.index({ orgId: 1, number: 1 }, { unique: true });
 orderSchema.index({ orgId: 1, cartId: 1 }, { unique: true });
+orderSchema.index({ orgId: 1, status: 1, 'payment.expiresAt': 1 });
+orderSchema.index({ orgId: 1, 'customer.email': 1, createdAt: -1 });
+
+const deliverySlotBookingSchema = new mongoose.Schema(
+  {
+    orgId: { type: String, required: true, index: true },
+    policyId: { type: String, required: true },
+    zoneName: { type: String, required: true },
+    date: { type: String, required: true },
+    slotCode: { type: String, required: true },
+    booked: { type: Number, required: true, min: 0, default: 0 },
+  },
+  timestamps,
+);
+deliverySlotBookingSchema.plugin(tenantPlugin);
+deliverySlotBookingSchema.index(
+  { orgId: 1, policyId: 1, zoneName: 1, date: 1, slotCode: 1 },
+  { unique: true },
+);
 
 const paymentEventSchema = new mongoose.Schema(
   {
@@ -875,9 +975,21 @@ const deliveryPolicySchema = new mongoose.Schema(
         sameDaySurchargeMinor: Number,
         cutoffLocalHour: Number,
         freeDeliveryAboveMinor: Number,
+        slots: [
+          {
+            _id: false,
+            code: { type: String, required: true },
+            label: { type: String, required: true },
+            startHour: { type: Number, required: true, min: 0, max: 23 },
+            endHour: { type: Number, required: true, min: 1, max: 24 },
+            surchargeMinor: { type: Number, default: 0, min: 0 },
+            capacity: { type: Number, min: 0 },
+          },
+        ],
       },
     ],
     timezoneOffsetMinutes: { type: Number, required: true, default: 240 },
+    maxAdvanceDays: { type: Number, default: 30, min: 0, max: 365 },
     active: { type: Boolean, default: true },
   },
   timestamps,
@@ -1118,6 +1230,94 @@ export const CustomerPasswordResetToken: mongoose.Model<StoredCustomerPasswordRe
     'CustomerPasswordResetToken',
     customerPasswordResetTokenSchema as mongoose.Schema<StoredCustomerPasswordResetToken>,
   );
+export interface StoredPricingMarket {
+  _id: mongoose.Types.ObjectId;
+  orgId: string;
+  code: string;
+  name: string;
+  currency: string;
+  baseCurrency: string;
+  base: boolean;
+  active: boolean;
+  rateMode: 'AUTO' | 'MANUAL';
+  rateMicros: number | null;
+  rateSource: string | null;
+  rateUpdatedAt: Date | null;
+  markupBasisPoints: number;
+  roundToMinor: number;
+}
+
+const pricingMarketSchema = new mongoose.Schema(
+  {
+    orgId: { type: String, required: true, index: true },
+    code: { type: String, required: true },
+    name: { type: String, required: true },
+    currency: { type: String, required: true },
+    baseCurrency: { type: String, required: true },
+    base: { type: Boolean, default: false },
+    active: { type: Boolean, default: true },
+    rateMode: { type: String, enum: ['AUTO', 'MANUAL'], default: 'AUTO' },
+    rateMicros: { type: Number, default: null },
+    rateSource: { type: String, default: null },
+    rateUpdatedAt: { type: Date, default: null },
+    markupBasisPoints: { type: Number, default: 0 },
+    roundToMinor: { type: Number, default: 1 },
+  },
+  timestamps,
+);
+pricingMarketSchema.plugin(tenantPlugin);
+pricingMarketSchema.index({ orgId: 1, code: 1 }, { unique: true });
+
+export const PricingMarket: mongoose.Model<StoredPricingMarket> =
+  (mongoose.models.PricingMarket as mongoose.Model<StoredPricingMarket> | undefined) ??
+  mongoose.model<StoredPricingMarket>('PricingMarket', pricingMarketSchema as mongoose.Schema<StoredPricingMarket>);
+
+/** Loads an active market's pricing settings for the pricing engine. */
+export async function loadPricingMarket(orgId: string, code: string): Promise<StoredPricingMarket> {
+  const market = await PricingMarket.findOne({ orgId, code, active: true }).lean();
+  if (!market) throw new AppError('MARKET_NOT_FOUND', 404, `Market ${code} is not available`);
+  return market;
+}
+
+export interface StoredCollection {
+  _id: mongoose.Types.ObjectId;
+  orgId: string;
+  slug: string;
+  /** Storefront URL path, e.g. "/flowers/for-bride". */
+  path: string;
+  title: string;
+  description: string;
+  /** Product slugs in display order. */
+  productSlugs: string[];
+  active: boolean;
+  source: { kind: 'CAPTURED_FNP' | 'CMS'; sourcePath?: string; importedAt?: Date };
+}
+
+const collectionSchema = new mongoose.Schema(
+  {
+    orgId: { type: String, required: true, index: true },
+    slug: { type: String, required: true },
+    path: { type: String, required: true },
+    title: { type: String, required: true },
+    description: { type: String, default: '' },
+    productSlugs: [{ type: String }],
+    active: { type: Boolean, default: true },
+    source: {
+      kind: { type: String, enum: ['CAPTURED_FNP', 'CMS'], required: true },
+      sourcePath: String,
+      importedAt: Date,
+    },
+  },
+  timestamps,
+);
+collectionSchema.plugin(tenantPlugin);
+collectionSchema.index({ orgId: 1, slug: 1 }, { unique: true });
+collectionSchema.index({ orgId: 1, path: 1 }, { unique: true });
+
+export const Collection: mongoose.Model<StoredCollection> =
+  (mongoose.models.Collection as mongoose.Model<StoredCollection> | undefined) ??
+  mongoose.model<StoredCollection>('Collection', collectionSchema as mongoose.Schema<StoredCollection>);
+
 export const Product: mongoose.Model<StoredProduct> =
   (mongoose.models.Product as mongoose.Model<StoredProduct> | undefined) ??
   mongoose.model<StoredProduct>('Product', productSchema as mongoose.Schema<StoredProduct>);
@@ -1156,6 +1356,12 @@ export const DeliveryPolicy: mongoose.Model<StoredDeliveryPolicy> =
   mongoose.model<StoredDeliveryPolicy>(
     'DeliveryPolicy',
     deliveryPolicySchema as mongoose.Schema<StoredDeliveryPolicy>,
+  );
+export const DeliverySlotBooking: mongoose.Model<StoredDeliverySlotBooking> =
+  (mongoose.models.DeliverySlotBooking as mongoose.Model<StoredDeliverySlotBooking> | undefined) ??
+  mongoose.model<StoredDeliverySlotBooking>(
+    'DeliverySlotBooking',
+    deliverySlotBookingSchema as mongoose.Schema<StoredDeliverySlotBooking>,
   );
 export const Promotion: mongoose.Model<StoredPromotion> =
   (mongoose.models.Promotion as mongoose.Model<StoredPromotion> | undefined) ??

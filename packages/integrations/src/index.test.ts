@@ -6,6 +6,7 @@ import {
   buildSearchConsoleAuthorizationUrl,
   createR2PresignedUpload,
   decryptCredential,
+  fetchExchangeRates,
   encryptCredential,
 } from './index.js';
 
@@ -74,5 +75,27 @@ describe('integration credentials', () => {
       headers: expect.objectContaining({ 'x-gnm-signature': expect.stringMatching(/^sha256=/) }),
       body: JSON.stringify({ orgId: 'org_a', input: { cursor: 'next' } }),
     }));
+  });
+});
+
+describe('fetchExchangeRates', () => {
+  it('returns rates as decimal strings for the requested base', async () => {
+    const urls: string[] = [];
+    const fakeFetch = (async (url: string) => {
+      urls.push(url);
+      return new Response(JSON.stringify({ result: 'success', base_code: 'AED', rates: { AED: 1, PKR: 75.812345678 } }));
+    }) as unknown as typeof fetch;
+    await expect(fetchExchangeRates('AED', fakeFetch)).resolves.toEqual({
+      source: 'open.er-api.com',
+      rates: { AED: '1.000000', PKR: '75.812346' },
+    });
+    expect(urls).toEqual(['https://open.er-api.com/v6/latest/AED']);
+  });
+
+  it('fails closed on an unexpected response', async () => {
+    const fakeFetch = (async () => new Response(JSON.stringify({ result: 'error' }))) as unknown as typeof fetch;
+    await expect(fetchExchangeRates('AED', fakeFetch)).rejects.toThrow(/exchange rate/i);
+    const notOk = (async () => new Response('down', { status: 503 })) as unknown as typeof fetch;
+    await expect(fetchExchangeRates('AED', notOk)).rejects.toThrow(/exchange rate/i);
   });
 });

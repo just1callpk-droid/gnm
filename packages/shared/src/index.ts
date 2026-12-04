@@ -185,11 +185,39 @@ export function assertOrderTransition(from: OrderStatus, to: OrderStatus): void 
   }
 }
 
+export const productSlugSchema = z.string().trim().max(200).regex(/^[a-z0-9]+(?:-{1,2}[a-z0-9]+)*$/);
+
+/** Turns a storefront path like "bahrain/12-red-roses" or "red-&-gold-hamper" into a product slug. */
+export function productSlugFromPath(path: string): string {
+  return path
+    .normalize('NFKD')
+    .toLowerCase()
+    .replace(/&/g, '-and-')
+    .split('/')
+    .map((segment) => segment.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, ''))
+    .filter(Boolean)
+    .join('--');
+}
+
+export const marketCodeSchema = z.string().trim().regex(/^[A-Z]{2}$/, 'Market code must be a 2-letter country code');
+
+/** A fixed price for one market that replaces the converted price. */
+export const marketPriceSchema = moneySchema.extend({ marketCode: marketCodeSchema });
+export type MarketPrice = z.infer<typeof marketPriceSchema>;
+
 export const productVariantSchema = z.object({
   sku: z.string().trim().min(1),
   title: z.string().trim().min(1),
+  /** Base price, always in the organization's base currency. */
   price: moneySchema,
   compareAt: moneySchema.optional(),
+  marketPrices: z
+    .array(marketPriceSchema)
+    .default([])
+    .refine(
+      (prices) => new Set(prices.map((price) => price.marketCode)).size === prices.length,
+      'Only one override per market',
+    ),
   optionValues: z.record(z.string(), z.string()).default({}),
   inventoryTracked: z.boolean().default(false),
 });
@@ -197,7 +225,8 @@ export type ProductVariant = z.infer<typeof productVariantSchema>;
 
 export const productInputSchema = z.object({
   title: z.string().trim().min(1).max(240),
-  slug: z.string().trim().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+  /** Lowercase words joined by '-'; '--' separates a path segment (e.g. 'bahrain--red-roses'). */
+  slug: productSlugSchema,
   description: z.string().default(''),
   status: z.enum(['DRAFT', 'ACTIVE', 'ARCHIVED']).default('DRAFT'),
   productType: z.string().trim().max(120).default(''),
@@ -230,3 +259,14 @@ export type ProductInput = z.infer<typeof productInputSchema>;
 
 export const productUpdateSchema = productInputSchema.partial();
 export type ProductUpdate = z.infer<typeof productUpdateSchema>;
+
+export const pricingMarketUpdateSchema = z.object({
+  name: z.string().trim().min(1).max(80).optional(),
+  active: z.boolean().optional(),
+  rateMode: z.enum(['AUTO', 'MANUAL']).optional(),
+  /** Decimal string, e.g. "75.81"; required when switching to MANUAL. */
+  manualRate: z.string().trim().regex(/^\d{1,9}(\.\d{1,12})?$/).optional(),
+  markupBasisPoints: z.number().int().min(0).max(100_000).optional(),
+  roundToMinor: z.number().int().min(1).max(1_000_000).optional(),
+});
+export type PricingMarketUpdate = z.infer<typeof pricingMarketUpdateSchema>;

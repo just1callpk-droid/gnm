@@ -5,8 +5,10 @@ import { connectDatabase, disconnectDatabase } from '@gnm/db';
 import {
   DisabledCampaignDeliveryProvider,
   WebhookCampaignDeliveryProvider,
+  fetchExchangeRates,
 } from '@gnm/integrations';
 import { dispatchDueCampaigns } from './campaigns.js';
+import { refreshExchangeRates } from './rates.js';
 
 const config = z
   .object({
@@ -52,12 +54,26 @@ const campaignTimer = config.CAMPAIGN_DELIVERY_WEBHOOK_URL
   : undefined;
 campaignTimer?.unref();
 
+const RATE_REFRESH_MS = 6 * 60 * 60 * 1000;
+async function runRateRefresh(): Promise<void> {
+  try {
+    const plans = await refreshExchangeRates(config.STOREFRONT_ORG_ID, (base) => fetchExchangeRates(base));
+    console.info({ markets: plans }, 'Exchange rates refreshed');
+  } catch (error: unknown) {
+    console.error({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'Exchange rate refresh failed');
+  }
+}
+void runRateRefresh();
+const rateTimer = setInterval(() => void runRateRefresh(), RATE_REFRESH_MS);
+rateTimer.unref();
+
 worker.on('failed', (job, error) => {
   console.error({ jobId: job?.id, jobName: job?.name, errorName: error.name }, 'Commerce job failed');
 });
 
 async function shutdown(): Promise<void> {
   if (campaignTimer) clearInterval(campaignTimer);
+  clearInterval(rateTimer);
   await worker.close();
   await connection.quit();
   await disconnectDatabase();

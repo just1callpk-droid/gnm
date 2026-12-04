@@ -23,6 +23,7 @@ import type {
   AdminStaffRecord,
 } from './app.js';
 import { hashPassword } from './auth.js';
+import { assertScopeExists, assertScopeWithin, coveredBy, scopeCoverage } from './scope.js';
 
 const INVITATION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -64,35 +65,26 @@ function normalizedScope(scope: StoredMembership['scope'] | undefined): AdminSco
   };
 }
 
-function valuesWithin(child: readonly string[], parent: readonly string[]): boolean {
-  return child.every((value) => parent.includes(value));
-}
-
-function assertScopeWithin(actor: Actor, scope: AdminScope): void {
-  if (actor.scope.all) return;
-  if (
-    scope.all ||
-    !valuesWithin(scope.countryIds, actor.scope.countryIds) ||
-    !valuesWithin(scope.cityIds, actor.scope.cityIds) ||
-    !valuesWithin(scope.storeIds, actor.scope.storeIds) ||
-    !valuesWithin(scope.locationIds, actor.scope.locationIds)
-  ) {
-    throw new AppError('FORBIDDEN', 403, 'Staff scope must stay within your assigned scope');
-  }
-}
-
-function canSeeScope(actor: Actor, scope: AdminScope): boolean {
-  try {
-    assertScopeWithin(actor, scope);
-    return true;
-  } catch {
-    return false;
-  }
+/** A new or changed scope must name real records and stay inside the actor's own (hierarchical) scope. */
+async function assertGrantableScope(orgId: string, actor: Actor, scope: AdminScope): Promise<void> {
+  await assertScopeExists(orgId, scope);
+  await assertScopeWithin(orgId, actor, scope);
 }
 
 function assertPermissionSubset(actor: Actor, permissions: readonly Permission[]): void {
   if (permissions.some((permission) => !actor.permissions.includes(permission))) {
     throw new AppError('FORBIDDEN', 403, 'A role cannot grant permissions you do not have');
+  }
+}
+
+function storedPermissions(role: Pick<StoredRole, 'permissions'>): Permission[] {
+  return role.permissions.map((permission) => permissionSchema.parse(permission));
+}
+
+/** Staff may only change roles that grant nothing beyond their own permissions. */
+function assertRoleManageable(actor: Actor, role: Pick<StoredRole, 'permissions'>): void {
+  if (storedPermissions(role).some((permission) => !actor.permissions.includes(permission))) {
+    throw new AppError('FORBIDDEN', 403, 'You cannot change a role with permissions you do not have');
   }
 }
 
@@ -138,6 +130,7 @@ export function createMongoAdminIdentityService(
       const role = await Role.findOne({ orgId, _id: input.roleId });
       if (!role) throw new AppError('NOT_FOUND', 404, 'Role not found');
       if (role.system) throw new AppError('SYSTEM_ROLE_IMMUTABLE', 409, 'System roles cannot be changed');
+      assertRoleManageable(actor, role);
       if (input.name !== undefined) role.name = input.name;
       if (input.permissions !== undefined) role.permissions = input.permissions;
       await role.save();
@@ -150,6 +143,7 @@ export function createMongoAdminIdentityService(
       const role = await Role.findOne({ orgId, _id: roleId }).lean();
       if (!role) throw new AppError('NOT_FOUND', 404, 'Role not found');
       if (role.system) throw new AppError('SYSTEM_ROLE_IMMUTABLE', 409, 'System roles cannot be deleted');
+      assertRoleManageable(actor, role);
       if (await Membership.countDocuments({ orgId, roleId })) {
         throw new AppError('ROLE_IN_USE', 409, 'Reassign staff before deleting this role');
       }
@@ -159,8 +153,11 @@ export function createMongoAdminIdentityService(
 
     async listStaff(orgId, actor) {
       requirePermission(actor, 'staff.manage');
-      const memberships = await Membership.find({ orgId }).sort({ status: 1 }).lean();
-      const visible = memberships.filter((membership) => canSeeScope(actor, normalizedScope(membership.scope)));
+      const [memberships, coverage] = await Promise.all([
+        Membership.find({ orgId }).sort({ status: 1 }).lean(),
+        scopeCoverage(orgId, actor.scope),
+      ]);
+      const visible = memberships.filter((membership) => coveredBy(coverage, normalizedScope(membership.scope)));
       const userIds = visible.map((membership) => membership.userId);
       const roleIds = visible.map((membership) => membership.roleId);
       const [users, roles] = await Promise.all([
@@ -188,7 +185,7 @@ export function createMongoAdminIdentityService(
 
     async invite(orgId, actor, input) {
       requirePermission(actor, 'staff.manage');
-      assertScopeWithin(actor, input.scope);
+      await assertGrantableScope(orgId, actor, input.scope);
       await assignableRole(orgId, actor, input.roleId);
       const existingUser = await StaffUser.findOne({ email: input.email }).lean();
       const existingMembership = existingUser
@@ -260,12 +257,27 @@ export function createMongoAdminIdentityService(
       const membership = await Membership.findOne({ orgId, _id: input.membershipId });
       if (!membership) throw new AppError('NOT_FOUND', 404, 'Staff membership not found');
       const currentScope = normalizedScope(membership.scope);
-      if (!canSeeScope(actor, currentScope)) throw new AppError('NOT_FOUND', 404, 'Staff membership not found');
-      if (membership.userId === actor.userId && input.status === 'DISABLED') {
-        throw new AppError('CANNOT_DISABLE_SELF', 409, 'You cannot disable your own membership');
+      if (!coveredBy(await scopeCoverage(orgId, actor.scope), currentScope)) {
+        throw new AppError('NOT_FOUND', 404, 'Staff membership not found');
+      }
+      if (membership.userId === actor.userId) {
+        if (input.status === 'DISABLED') {
+          throw new AppError('CANNOT_DISABLE_SELF', 409, 'You cannot disable your own membership');
+        }
+        if (input.roleId !== undefined || input.scope !== undefined) {
+          throw new AppError('CANNOT_MODIFY_SELF', 409, 'Another administrator must change your own role or scope');
+        }
+      }
+      const currentRole = await Role.findOne({ orgId, _id: membership.roleId }).lean();
+      if (currentRole) {
+        try {
+          assertRoleManageable(actor, currentRole);
+        } catch {
+          throw new AppError('FORBIDDEN', 403, 'You cannot change staff who hold permissions you do not have');
+        }
       }
       if (input.roleId) await assignableRole(orgId, actor, input.roleId);
-      if (input.scope) assertScopeWithin(actor, input.scope);
+      if (input.scope) await assertGrantableScope(orgId, actor, input.scope);
       if (input.status === 'ACTIVE' && membership.status === 'INVITED') {
         throw new AppError('INVITATION_ACCEPTANCE_REQUIRED', 409, 'Invited staff must accept their invitation');
       }

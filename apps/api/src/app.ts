@@ -2,11 +2,16 @@ import Fastify, { type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import { z } from 'zod';
-import { Product } from '@gnm/db';
+import { priceVariantForMarket, resolveMarketPrice, type MarketPricing } from '@gnm/commerce';
+import { loadPricingMarket, Product, type StoredProduct } from '@gnm/db';
+import type { AdminPricingService } from './pricing.js';
 import {
   AppError,
   currencyCodeSchema,
+  marketCodeSchema,
   productInputSchema,
+  productVariantSchema,
+  pricingMarketUpdateSchema,
   productUpdateSchema,
   requirePermission,
   orderStatusSchema,
@@ -144,7 +149,28 @@ export interface AdminOrderRecord {
   paymentStatus?: string;
   refundedMinor?: number;
   customerName?: string;
+  attention?: string;
+  deliveryDate?: string;
   createdAt?: string;
+}
+
+export interface AdminOrderDetail extends AdminOrderRecord {
+  customer: { email: string; name: string; phone: string };
+  shippingAddress: { country: string; city: string; line1: string; postalCode?: string };
+  lines: Array<{
+    productId: string;
+    variantSku: string;
+    title: string;
+    quantity: number;
+    unitPriceMinor: number;
+    totalMinor: number;
+    personalization: Record<string, string>;
+  }>;
+  totals: { subtotalMinor: number; discountMinor: number; deliveryMinor: number; taxMinor: number; totalMinor: number };
+  delivery?: { date: string; slotCode?: string; sameDay: boolean };
+  giftMessage?: string;
+  statusHistory: Array<{ status: string; at: string; actorId: string; note?: string }>;
+  refunds: Array<{ id: string; amountMinor: number; status: string; reason: string; createdAt?: string }>;
 }
 
 export interface AdminInventoryRecord {
@@ -161,8 +187,9 @@ export interface AdminOperationsService {
   listOrders(
     orgId: string,
     actor: Actor,
-    input: { status?: OrderStatus | undefined; limit: number },
+    input: { status?: OrderStatus | undefined; q?: string | undefined; attention?: boolean | undefined; limit: number },
   ): Promise<AdminOrderRecord[]>;
+  getOrder(orgId: string, actor: Actor, orderId: string): Promise<AdminOrderDetail>;
   transitionOrder(
     orgId: string,
     actor: Actor,
@@ -424,6 +451,8 @@ const adminPasswordResetSchema = z.object({
 
 const orderListSchema = z.object({
   status: orderStatusSchema.optional(),
+  q: z.string().trim().min(1).max(120).optional(),
+  attention: z.enum(['true', 'false']).transform((value) => value === 'true').optional(),
   limit: z.coerce.number().int().min(1).max(100).default(50),
 });
 
@@ -661,9 +690,9 @@ const referralCreateSchema = z.object({
 export interface StorefrontCatalogService {
   list(
     orgId: string,
-    input: { limit: number; query?: string; productType?: string },
+    input: { limit: number; marketCode: string; query?: string; productType?: string },
   ): Promise<CatalogProduct[]>;
-  getBySlug(orgId: string, slug: string): Promise<CatalogProduct | null>;
+  getBySlug(orgId: string, slug: string, marketCode: string): Promise<CatalogProduct | null>;
 }
 
 function toCatalogProduct(document: {
@@ -767,55 +796,68 @@ export function createMongoCatalogService(): CatalogService {
   };
 }
 
+/** Shapes a stored product for shoppers: variants carry the market's price and no internal overrides. */
+function toStorefrontProduct(
+  document: StoredProduct,
+  market: MarketPricing,
+): CatalogProduct {
+  const variants = z.array(productVariantSchema).parse(document.variants).map((variant) => {
+    const { marketPrices: _overrides, compareAt, ...rest } = variant;
+    const price = priceVariantForMarket(variant, market);
+    const marketCompareAt =
+      compareAt && compareAt.amountMinor > 0 ? resolveMarketPrice({ base: compareAt, market }) : null;
+    return {
+      ...rest,
+      marketPrices: [],
+      price: { amountMinor: price.amountMinor, currency: price.currency },
+      ...(marketCompareAt && marketCompareAt.amountMinor > price.amountMinor
+        ? { compareAt: { amountMinor: marketCompareAt.amountMinor, currency: marketCompareAt.currency } }
+        : {}),
+    };
+  });
+  return {
+    id: document._id.toString(),
+    orgId: document.orgId,
+    title: document.title,
+    slug: document.slug,
+    status: document.status,
+    storeIds: document.storeIds ?? [],
+    description: document.description,
+    productType: document.productType,
+    vendor: document.vendor,
+    tags: document.tags,
+    personalizationFields: document.personalizationFields as ProductInput['personalizationFields'],
+    variants,
+    media: document.media as ProductInput['media'],
+  };
+}
+
 export function createMongoStorefrontCatalogService(): StorefrontCatalogService {
   return {
     async list(orgId, input) {
       const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const query = input.query ? new RegExp(escape(input.query), 'i') : null;
       const productType = input.productType ? new RegExp(`^${escape(input.productType)}$`, 'i') : null;
-      const documents = await Product.find({
-        orgId,
-        status: 'ACTIVE',
-        ...(productType ? { productType } : {}),
-        ...(query ? { $or: [{ title: query }, { description: query }, { tags: query }] } : {}),
-      })
-        .sort({ title: 1 })
-        .limit(input.limit)
-        .lean();
-      return documents.map((document) => ({
-        id: document._id.toString(),
-        orgId: document.orgId,
-        title: document.title,
-        slug: document.slug,
-        status: document.status,
-        storeIds: document.storeIds ?? [],
-        description: document.description,
-        productType: document.productType,
-        vendor: document.vendor,
-        tags: document.tags,
-        personalizationFields: document.personalizationFields as ProductInput['personalizationFields'],
-        variants: document.variants as ProductInput['variants'],
-        media: document.media as ProductInput['media'],
-      }));
+      const [market, documents] = await Promise.all([
+        loadPricingMarket(orgId, input.marketCode),
+        Product.find({
+          orgId,
+          status: 'ACTIVE',
+          ...(productType ? { productType } : {}),
+          ...(query ? { $or: [{ title: query }, { description: query }, { tags: query }] } : {}),
+        })
+          .sort({ title: 1 })
+          .limit(input.limit)
+          .lean(),
+      ]);
+      return documents.map((document) => toStorefrontProduct(document, market));
     },
-    async getBySlug(orgId, slug) {
-      const document = await Product.findOne({ orgId, slug, status: 'ACTIVE' }).lean();
-      if (!document) return null;
-      return {
-        id: document._id.toString(),
-        orgId: document.orgId,
-        title: document.title,
-        slug: document.slug,
-        status: document.status,
-        storeIds: document.storeIds ?? [],
-        description: document.description,
-        productType: document.productType,
-        vendor: document.vendor,
-        tags: document.tags,
-        personalizationFields: document.personalizationFields as ProductInput['personalizationFields'],
-        variants: document.variants as ProductInput['variants'],
-        media: document.media as ProductInput['media'],
-      };
+    async getBySlug(orgId, slug, marketCode) {
+      const [market, document] = await Promise.all([
+        loadPricingMarket(orgId, marketCode),
+        Product.findOne({ orgId, slug, status: 'ACTIVE' }).lean(),
+      ]);
+      return document ? toStorefrontProduct(document, market) : null;
     },
   };
 }
@@ -831,6 +873,7 @@ interface AppDependencies {
   customers?: AdminCustomerService;
   cms?: AdminCmsService;
   markets?: AdminMarketService;
+  pricing?: AdminPricingService;
   marketing?: AdminMarketingService;
   seo?: StorefrontSeoService;
   feeds?: StorefrontFeedService;
@@ -844,6 +887,11 @@ interface AppDependencies {
   resolveStorefront?: (host: string) => Promise<{ orgId: string } | null>;
   resolveSession: (token: string) => Promise<Session | null>;
   webUrl?: string;
+}
+
+/** Market whose prices the storefront shows; the base market (AE) unless the shopper picked another. */
+function storefrontMarket(value: string | undefined): string {
+  return marketCodeSchema.parse(value ?? 'AE');
 }
 
 function storefrontHost(request: FastifyRequest): string {
@@ -1009,11 +1057,13 @@ export async function buildApp(dependencies: AppDependencies) {
     app.get('/api/v1/storefront/products', async (request) => {
       const storefront = await dependencies.resolveStorefront!(storefrontHost(request));
       if (!storefront) throw new AppError('STOREFRONT_NOT_FOUND', 404, 'Storefront not found');
-      const query = request.query as { limit?: string; q?: string; productType?: string };
+      const query = request.query as { limit?: string; q?: string; productType?: string; market?: string };
       const limit = Math.min(Math.max(Number.parseInt(query.limit ?? '24', 10) || 24, 1), 100);
+      const marketCode = storefrontMarket(query.market);
       return {
         data: await dependencies.storefrontCatalog!.list(storefront.orgId, {
           limit,
+          marketCode,
           ...(query.q ? { query: query.q.slice(0, 100) } : {}),
           ...(query.productType ? { productType: query.productType.slice(0, 100) } : {}),
         }),
@@ -1023,7 +1073,8 @@ export async function buildApp(dependencies: AppDependencies) {
     app.get<{ Params: { slug: string } }>('/api/v1/storefront/products/:slug', async (request) => {
       const storefront = await dependencies.resolveStorefront!(storefrontHost(request));
       if (!storefront) throw new AppError('STOREFRONT_NOT_FOUND', 404, 'Storefront not found');
-      const product = await dependencies.storefrontCatalog!.getBySlug(storefront.orgId, request.params.slug);
+      const marketCode = storefrontMarket((request.query as { market?: string }).market);
+      const product = await dependencies.storefrontCatalog!.getBySlug(storefront.orgId, request.params.slug, marketCode);
       if (!product) throw new AppError('NOT_FOUND', 404, 'Product not found');
       return { data: product };
     });
@@ -1343,6 +1394,12 @@ export async function buildApp(dependencies: AppDependencies) {
         return { data: await dependencies.operations!.listOrders(orgId, actor, input) };
       });
 
+      routes.get<{ Params: { id: string } }>('/admin/orders/:id', async (request) => {
+        const { orgId, actor } = request.session;
+        requirePermission(actor, 'orders.view');
+        return { data: await dependencies.operations!.getOrder(orgId, actor, request.params.id) };
+      });
+
       routes.post<{ Params: { id: string } }>(
         '/admin/orders/:id/transitions',
         async (request) => {
@@ -1488,6 +1545,21 @@ export async function buildApp(dependencies: AppDependencies) {
         const { orgId, actor } = request.session;
         requirePermission(actor, 'audit.view');
         return { data: await dependencies.cms!.listAudit(orgId, actor, auditListSchema.parse(request.query)) };
+      });
+    }
+
+    if (dependencies.pricing) {
+      routes.get('/admin/pricing/markets', async (request) => {
+        const { orgId, actor } = request.session;
+        requirePermission(actor, 'pricing.manage');
+        return { data: await dependencies.pricing!.list(orgId, actor) };
+      });
+      routes.patch<{ Params: { code: string } }>('/admin/pricing/markets/:code', async (request) => {
+        const { orgId, actor } = request.session;
+        requirePermission(actor, 'pricing.manage');
+        const code = marketCodeSchema.parse(request.params.code);
+        const input = pricingMarketUpdateSchema.parse(request.body);
+        return { data: await dependencies.pricing!.update(orgId, actor, code, input) };
       });
     }
 

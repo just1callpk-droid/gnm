@@ -18,6 +18,7 @@ describe('operations routes', () => {
     const operations: AdminOperationsService = {
       async listOrders() { return []; },
       async transitionOrder() { throw new Error('not used'); },
+      async getOrder() { throw new Error('not used'); },
       async listInventory() { return []; },
       async adjustInventory() { throw new Error('not used'); },
       async transferInventory(orgId, actor, input) {

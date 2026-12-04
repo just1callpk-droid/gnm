@@ -38,6 +38,7 @@ function createCatalog(): CatalogService {
             sku: 'AEFLRSKPBQRG02',
             title: 'Default',
             price: { amountMinor: 19900, currency: 'AED' },
+            marketPrices: [],
             optionValues: {},
             inventoryTracked: false,
           },
@@ -58,6 +59,7 @@ function createCatalog(): CatalogService {
             sku: 'SKU-B',
             title: 'Default',
             price: { amountMinor: 5000, currency: 'AED' },
+            marketPrices: [],
             optionValues: {},
             inventoryTracked: false,
           },
@@ -122,6 +124,7 @@ const productInput: ProductInput = {
       sku: 'NEW-1',
       title: 'Default',
       price: { amountMinor: 10000, currency: 'AED' },
+      marketPrices: [],
       optionValues: {},
       inventoryTracked: false,
     },
@@ -368,6 +371,7 @@ describe('commerce API', () => {
           calls.push({ method: 'transitionOrder', orgId, actorId: actor.userId, ...input });
           return { id: input.orderId, number: 'GNM-1', status: input.status, fulfillmentLocationId: 'location_a' };
         },
+        async getOrder() { throw new Error('not used'); },
         async listInventory() { return []; },
         async adjustInventory() { throw new Error('not used'); },
         async transferInventory() { throw new Error('not used'); },
@@ -418,6 +422,7 @@ describe('commerce API', () => {
       operations: {
         async listOrders() { return []; },
         async transitionOrder() { throw new Error('not used'); },
+        async getOrder() { throw new Error('not used'); },
         async listInventory() { return []; },
         async adjustInventory(orgId, actor, input) {
           calls.push({ orgId, actorId: actor.userId, ...input });

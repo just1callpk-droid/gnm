@@ -1,12 +1,13 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { calculateCheckout, quoteDelivery } from '@gnm/commerce';
+import { calculateCheckout, priceVariantForMarket, quoteDelivery, type MarketPricing } from '@gnm/commerce';
 import {
   Cart,
   Customer,
   DeliveryPolicy,
   GiftCard,
   InventoryLevel,
+  loadPricingMarket,
   Order,
   Product,
   Promotion,
@@ -136,17 +137,26 @@ function mapPersonalization(value: unknown): Record<string, string> {
   return {};
 }
 
+/** Loads a market's pricing settings and checks the cart's currency still matches it. */
+async function marketForCart(orgId: string, cart: Pick<StoredCart, 'marketCode' | 'currency'>): Promise<MarketPricing> {
+  const market = await loadPricingMarket(orgId, cart.marketCode);
+  if (market.currency !== cart.currency) {
+    throw new AppError('CURRENCY_MISMATCH', 409, 'Cart currency does not match its market');
+  }
+  return market;
+}
+
 async function hydrateCart(orgId: string, cart: StoredCart): Promise<CartView> {
   const lines: CartView['lines'] = [];
+  let market: MarketPricing | null = null;
   for (const line of cart.lines) {
     const product = await Product.findOne({ orgId, _id: line.productId, status: 'ACTIVE' }).lean();
     if (!product) throw new AppError('PRODUCT_UNAVAILABLE', 409, 'A cart product is no longer available');
     const variants = z.array(productVariantSchema).parse(product.variants);
     const variant = variants.find((candidate) => candidate.sku === line.variantSku);
     if (!variant) throw new AppError('VARIANT_UNAVAILABLE', 409, 'A cart variant is no longer available');
-    if (variant.price.currency !== cart.currency) {
-      throw new AppError('CURRENCY_MISMATCH', 409, 'Cart currency no longer matches its product');
-    }
+    market ??= await marketForCart(orgId, cart);
+    const unitPrice = priceVariantForMarket(variant, market);
     const image = product.media[0] as { sourceUrl?: string } | undefined;
     lines.push({
       productId: product._id.toString(),
@@ -155,8 +165,8 @@ async function hydrateCart(orgId: string, cart: StoredCart): Promise<CartView> {
       variantSku: variant.sku,
       variantTitle: variant.title,
       quantity: line.quantity,
-      unitPriceMinor: variant.price.amountMinor,
-      totalMinor: variant.price.amountMinor * line.quantity,
+      unitPriceMinor: unitPrice.amountMinor,
+      totalMinor: unitPrice.amountMinor * line.quantity,
       ...(image?.sourceUrl ? { imageUrl: image.sourceUrl } : {}),
       personalization: mapPersonalization(line.personalization),
     });
@@ -225,6 +235,7 @@ export function createMongoCheckoutService(
   return {
     async createCart(orgId, _actor, input) {
       const parsed = createCartSchema.parse(input);
+      await marketForCart(orgId, parsed);
       const token = randomBytes(32).toString('base64url');
       const cart = await Cart.create({
         orgId,
@@ -249,7 +260,7 @@ export function createMongoCheckoutService(
       const product = await Product.findOne({ orgId, _id: parsed.productId, status: 'ACTIVE' }).lean();
       if (!product) throw new AppError('PRODUCT_UNAVAILABLE', 409, 'Product is unavailable');
       const variant = variantForSku(product.variants, parsed.variantSku);
-      if (variant.price.currency !== cart.currency) throw new AppError('CURRENCY_MISMATCH', 409, 'Product currency does not match cart');
+      priceVariantForMarket(variant, await marketForCart(orgId, cart));
       validatePersonalization(product.personalizationFields, parsed.personalization);
       const existing = cart.lines.find((line) => line.variantSku === parsed.variantSku);
       if (existing) {
