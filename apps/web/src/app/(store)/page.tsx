@@ -31,7 +31,14 @@ export default async function HomePage() {
     <div className="w-full bg-white max-w-480 mx-auto">
       {homeSections.map((section, index) =>
         section.kind === 'html' ? (
-          <CapturedHtml key={index} html={section.html} />
+          section.mobileHtml ? (
+            <div key={index}>
+              <div className="hidden lg:block"><CapturedHtml html={section.html} /></div>
+              <div className="lg:hidden"><CapturedHtml html={section.mobileHtml} /></div>
+            </div>
+          ) : (
+            <CapturedHtml key={index} html={section.html} />
+          )
         ) : (
           <ProductRail key={index} title={section.title} background={section.background} tabs={rails[index] ?? []} />
         ),
