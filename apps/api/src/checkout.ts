@@ -247,8 +247,8 @@ function variantForSku(variants: unknown[], sku: string): ProductVariant {
 }
 
 /**
- * Chooses where an order ships from: an active online-fulfilment location in the delivery country,
- * the shopper's city first, that has stock for every tracked line. The browser never picks it.
+ * Chooses where an order ships from: the first active online-fulfilment location that has stock for every
+ * tracked line, preferring the shopper's city, then their country. The browser never picks it.
  */
 async function chooseFulfilmentLocation(
   orgId: string,
@@ -257,19 +257,22 @@ async function chooseFulfilmentLocation(
 ): Promise<string> {
   const country = await Geography.findOne({ orgId, kind: 'COUNTRY', code: address.country, active: true }).select('_id').lean();
   const countryId = country?._id.toString();
-  const [locations, cities] = countryId
-    ? await Promise.all([
-        InventoryLocation.find({ orgId, countryId, fulfilsOnlineOrders: true, active: true }).sort({ _id: 1 }).select('_id cityId').lean(),
-        Geography.find({ orgId, kind: 'CITY', parentId: countryId, active: true }).select('_id code name').lean(),
-      ])
-    : [[], []];
+  const [locations, cities] = await Promise.all([
+    InventoryLocation.find({ orgId, fulfilsOnlineOrders: true, active: true }).sort({ _id: 1 }).select('_id countryId cityId').lean(),
+    countryId
+      ? Geography.find({ orgId, kind: 'CITY', parentId: countryId, active: true }).select('_id code name').lean()
+      : Promise.resolve([]),
+  ]);
   const shopperCityIds = new Set(
     cities.filter((city) => sameCity(city.code, address.city) || sameCity(city.name, address.city)).map((city) => city._id.toString()),
   );
-  const ordered = [
-    ...locations.filter((location) => shopperCityIds.has(location.cityId)),
-    ...locations.filter((location) => !shopperCityIds.has(location.cityId)),
-  ].map((location) => location._id.toString());
+  // Shopper's city first, then the rest of their country, then any other fulfilment location
+  // (e.g. the Multan centre ships UAE orders when the UAE has no location of its own).
+  const rank = (location: { countryId: string; cityId: string }) =>
+    shopperCityIds.has(location.cityId) ? 0 : location.countryId === countryId ? 1 : 2;
+  const ordered = [...locations]
+    .sort((a, b) => rank(a) - rank(b))
+    .map((location) => location._id.toString());
 
   if (trackedLines.length === 0) return ordered[0] ?? UNASSIGNED_LOCATION;
   if (ordered.length === 0) throw new AppError('INSUFFICIENT_STOCK', 409, 'These items cannot be delivered to this address');

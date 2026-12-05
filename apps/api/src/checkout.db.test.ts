@@ -143,6 +143,28 @@ describe('checkout fulfilment location', () => {
     expect(await Order.countDocuments({ orgId })).toBe(0);
   });
 
+  it('falls back to a fulfilment location in another country, e.g. Multan for UAE orders', async () => {
+    const pk = await Geography.create({
+      orgId, kind: 'COUNTRY', code: 'PK', name: 'Pakistan', locale: 'en-PK', currency: 'PKR', timezoneOffsetMinutes: 300, active: true,
+    });
+    const multanCity = await Geography.create({
+      orgId, kind: 'CITY', parentId: pk._id.toString(), code: 'MUX', name: 'Multan', locale: 'en-PK', currency: 'PKR', timezoneOffsetMinutes: 300, active: true,
+    });
+    const store = await Store.create({
+      orgId, countryId: pk._id.toString(), cityId: multanCity._id.toString(), name: 'Multan', slug: 'multan',
+      timezone: 'Asia/Karachi', currency: 'PKR', active: true,
+    });
+    const multan = await InventoryLocation.create({
+      orgId, storeId: store._id.toString(), countryId: pk._id.toString(), cityId: multanCity._id.toString(),
+      name: 'Multan', code: 'MUX-1', fulfilsOnlineOrders: true, active: true,
+    });
+    await InventoryLevel.create({ orgId, productId: ids.product, variantSku: 'ROSE-12', locationId: multan._id.toString(), onHand: 20, reserved: 0, reorderPoint: 0 });
+    const cart = await cartWith([{ sku: 'ROSE-12', quantity: 8 }]);
+    const result = await service.checkout(orgId, actor, cart.id, cart.token, checkoutInput());
+    const order = await Order.findOne({ orgId, _id: result.orderId }).lean();
+    expect(order?.fulfillmentLocationId).toBe(multan._id.toString());
+  });
+
   it("never uses another organization's location or stock", async () => {
     const other = await geography(otherOrgId);
     await InventoryLevel.create({ orgId: otherOrgId, productId: ids.product, variantSku: 'ROSE-12', locationId: other.dubaiLocation, onHand: 50, reserved: 0, reorderPoint: 0 });

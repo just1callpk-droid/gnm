@@ -21,6 +21,8 @@ import { createMongoAdminPricingService } from './pricing.js';
 import { createMongoCheckoutService } from './checkout.js';
 import { createMongoDeliveryOptionsService } from './delivery-options.js';
 import { startPaymentExpirySweep } from './payment-expiry.js';
+import { createMongoOrderIndexService } from './order-index.js';
+import { createMongoProductIndexService } from './product-index.js';
 import { createMongoAdminOperationsService } from './operations.js';
 import { createMongoCustomerAuthService } from './customer-auth.js';
 import { createMongoPaymentOperationsService } from './payments.js';
@@ -105,6 +107,8 @@ const app = await buildApp({
   integrationCallbackUrl: `${config.WEB_URL}/admin?integration=search-console-connected`,
   checkout: createMongoCheckoutService(paymentProviders),
   delivery: createMongoDeliveryOptionsService(),
+  productIndex: createMongoProductIndexService(),
+  orderIndex: createMongoOrderIndexService(),
   storefrontCatalog: createMongoStorefrontCatalogService(),
   resolveStorefront: async (host) => {
     const normalizedHost = host.split(':')[0]?.toLowerCase();

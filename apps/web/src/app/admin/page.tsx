@@ -1,7 +1,13 @@
 'use client';
 
-import { type FormEvent, useEffect, useMemo, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useState } from 'react';
+import { OrdersIndex, emptyOrderFilters, type OrderFilters } from './OrdersIndex';
+import { Overview } from './Overview';
 import { type PricedProduct, PricingSection } from './PricingSection';
+import { ProductEditor } from './ProductEditor';
+import { ProductsIndex, emptyProductFilters, type ProductFilters } from './ProductsIndex';
+import { Icon, PageHeader, type AdminRequest, type IconName } from './ui';
+import './admin.css';
 
 type Product = {
   id: string;
@@ -20,20 +26,6 @@ type Product = {
   vendor?: string;
   tags?: string[];
   media?: Array<{ sourceUrl: string; alt: string; position: number }>;
-};
-
-type AdminOrder = {
-  id: string;
-  number: string;
-  status: string;
-  fulfillmentLocationId: string;
-  currency?: string;
-  totalMinor?: number;
-  paymentProvider?: string;
-  paymentStatus?: string;
-  refundedMinor?: number;
-  customerName?: string;
-  createdAt?: string;
 };
 
 type InventoryRecord = {
@@ -113,34 +105,31 @@ const permissionOptions = [
   'analytics.view', 'finance.view', 'audit.view',
 ] as const;
 
-const nextOrderStatuses: Record<string, string[]> = {
-  CONFIRMED: ['PREPARING', 'CANCELLED'],
-  PREPARING: ['READY_FOR_DISPATCH', 'CANCELLED'],
-  READY_FOR_DISPATCH: ['DISPATCHED', 'CANCELLED'],
-  DISPATCHED: ['DELIVERED', 'DELIVERY_FAILED'],
-  DELIVERY_FAILED: ['READY_FOR_DISPATCH', 'CANCELLED'],
-  DELIVERED: ['RETURN_REQUESTED', 'REPLACEMENT_REQUESTED', 'PARTIALLY_REFUNDED', 'REFUNDED'],
-  PARTIALLY_REFUNDED: ['REFUNDED', 'RETURN_REQUESTED'],
-  RETURN_REQUESTED: ['RETURNED', 'REPLACEMENT_REQUESTED'],
-  RETURNED: ['REFUNDED', 'REPLACEMENT_REQUESTED'],
-  REPLACEMENT_REQUESTED: ['REPLACED', 'CANCELLED'],
-  REPLACED: ['DELIVERED'],
-};
-
 const sections = [
-  ['Overview', 'overview'],
-  ['Products', 'products'],
-  ['Pricing', 'pricing'],
-  ['Orders', 'orders'],
-  ['Inventory', 'inventory'],
-  ['Customers', 'customers'],
-  ['Content', 'content'],
-  ['Marketing', 'marketing'],
-  ['Markets & delivery', 'markets'],
-  ['Staff & roles', 'staff'],
-  ['Settings', 'settings'],
-  ['Activity log', 'audit'],
-] as const;
+  ['Home', 'overview', 'home'],
+  ['Orders', 'orders', 'orders'],
+  ['Products', 'products', 'products'],
+  ['Pricing', 'pricing', 'pricing'],
+  ['Inventory', 'inventory', 'inventory'],
+  ['Customers', 'customers', 'customers'],
+  ['Content', 'content', 'content'],
+  ['Marketing', 'marketing', 'marketing'],
+  ['Markets & delivery', 'markets', 'markets'],
+  ['Staff & roles', 'staff', 'staff'],
+  ['Settings', 'settings', 'settings'],
+  ['Activity log', 'audit', 'activity'],
+] as const satisfies ReadonlyArray<readonly [string, string, IconName]>;
+
+type SectionId = (typeof sections)[number][1];
+type Route = { section: SectionId; id: string | null; isNew: boolean };
+
+/** `#products/abc` → products section, record abc. Unknown hashes fall back to the overview. */
+function parseHash(hash: string): Route {
+  const [head = '', id = ''] = hash.replace(/^#\/?/, '').split('/');
+  const section = sections.find(([, value]) => value === head)?.[1] ?? 'overview';
+  if (section === 'products' && id === 'new') return { section, id: null, isNew: true };
+  return { section, id: id ? decodeURIComponent(id) : null, isNew: false };
+}
 
 function minorUnits(value: string): number | null {
   const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(value.trim());
@@ -151,7 +140,8 @@ function minorUnits(value: string): number | null {
 
 function downloadProducts(products: Product[]): void {
   const rows = [
-    ['title', 'slug', 'status', 'sku', 'priceMinor', 'currency'],
+    // Same column names the CSV import expects, so an export can be edited and re-imported.
+    ['title', 'slug', 'status', 'sku', 'price_minor', 'currency', 'product_type', 'vendor', 'media_url'],
     ...products.map((product) => [
       product.title,
       product.slug,
@@ -159,6 +149,9 @@ function downloadProducts(products: Product[]): void {
       product.variants[0]?.sku ?? '',
       String(product.variants[0]?.price.amountMinor ?? ''),
       product.variants[0]?.price.currency ?? '',
+      product.productType ?? '',
+      product.vendor ?? '',
+      product.media?.[0]?.sourceUrl ?? '',
     ]),
   ];
   const csv = rows.map((row) => row.map((field) => `"${field.replaceAll('"', '""')}"`).join(',')).join('\r\n');
@@ -189,9 +182,14 @@ export default function AdminPage() {
   const [authenticated, setAuthenticated] = useState<boolean | null>(null);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [section, setSection] = useState<(typeof sections)[number][1]>('overview');
+  const [route, setRoute] = useState<Route>({ section: 'overview', id: null, isNew: false });
+  const [navOpen, setNavOpen] = useState(false);
+  const [productFilters, setProductFilters] = useState<ProductFilters>(emptyProductFilters);
+  const [productSearchKey, setProductSearchKey] = useState(0);
+  const [globalQuery, setGlobalQuery] = useState('');
+  const [orderFilters, setOrderFilters] = useState<OrderFilters>(emptyOrderFilters);
+  const [locationNames, setLocationNames] = useState<Record<string, string>>({});
   const [products, setProducts] = useState<Product[]>([]);
-  const [orders, setOrders] = useState<AdminOrder[]>([]);
   const [inventory, setInventory] = useState<InventoryRecord[]>([]);
   const [roles, setRoles] = useState<AdminRole[]>([]);
   const [staff, setStaff] = useState<AdminStaff[]>([]);
@@ -202,20 +200,10 @@ export default function AdminPage() {
   const [markets, setMarkets] = useState<MarketSnapshot>({ geographies: [], stores: [], locations: [], deliveryPolicies: [], taxRules: [] });
   const [marketing, setMarketing] = useState<MarketingSnapshot>({ promotions: [], segments: [], campaigns: [], abandonedCheckoutCount: 0, giftCards: [], loyaltyAccountCount: 0, referrals: [] });
   const [integrations, setIntegrations] = useState<IntegrationStatus[]>([]);
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
-  const [title, setTitle] = useState('');
-  const [slug, setSlug] = useState('');
-  const [description, setDescription] = useState('');
-  const [productType, setProductType] = useState('');
-  const [sku, setSku] = useState('');
-  const [price, setPrice] = useState('');
-  const [pkPrice, setPkPrice] = useState('');
   const [permissions, setPermissions] = useState<string[]>([]);
-  const [mediaUrl, setMediaUrl] = useState('');
-  const [storeIdsText, setStoreIdsText] = useState('');
   const [inventoryProductId, setInventoryProductId] = useState('');
   const [inventorySku, setInventorySku] = useState('');
   const [inventoryLocationId, setInventoryLocationId] = useState('');
@@ -284,12 +272,7 @@ export default function AdminPage() {
   const [issuedGiftCardCode, setIssuedGiftCardCode] = useState('');
   const [referralCustomerId, setReferralCustomerId] = useState('');
 
-  const activeProducts = useMemo(
-    () => products.filter((product) => product.status === 'ACTIVE').length,
-    [products],
-  );
-
-  async function request<T>(
+  const request = useCallback(async function request<T>(
     path: string,
     method = 'GET',
     body?: unknown,
@@ -315,7 +298,15 @@ export default function AdminPage() {
       throw new Error(payload.error?.message ?? 'The request could not be completed');
     }
     return payload.data as T;
-  }
+  }, []) satisfies AdminRequest;
+
+  const navigate = useCallback((path: string) => {
+    setNavOpen(false);
+    setError('');
+    setSuccess('');
+    if (window.location.hash === `#${path}`) setRoute(parseHash(path));
+    else window.location.hash = path;
+  }, []);
 
   async function loadProducts(): Promise<void> {
     if (!authenticated) return;
@@ -325,19 +316,6 @@ export default function AdminPage() {
       setProducts(await request<Product[]>('/products'));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Unable to load products');
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function loadOrders(): Promise<void> {
-    if (!authenticated) return;
-    setLoading(true);
-    setError('');
-    try {
-      setOrders(await request<AdminOrder[]>('/admin/orders?limit=100'));
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Unable to load orders');
     } finally {
       setLoading(false);
     }
@@ -445,21 +423,27 @@ export default function AdminPage() {
   }, []);
 
   useEffect(() => {
+    const sync = () => setRoute(parseHash(window.location.hash));
+    sync();
+    window.addEventListener('hashchange', sync);
+    return () => window.removeEventListener('hashchange', sync);
+  }, []);
+
+  useEffect(() => {
     if (!authenticated) return;
     void fetch('/api/admin/proxy/admin/session', { cache: 'no-store' })
       .then((response) => (response.ok ? response.json() : null))
       .then((payload: { data?: { actor?: { permissions?: string[] } } } | null) => setPermissions(payload?.data?.actor?.permissions ?? []))
       .catch(() => setPermissions([]));
-  }, [authenticated]);
+    // Location names make order rows readable; staff without markets access just see codes.
+    void request<MarketSnapshot>('/admin/markets')
+      .then((snapshot) => setLocationNames(Object.fromEntries(snapshot.locations.map((location) => [location.id, location.name]))))
+      .catch(() => undefined);
+  }, [authenticated, request]);
 
   useEffect(() => {
-    void loadProducts();
-  // loadProducts reads the active session state.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authenticated]);
-
-  useEffect(() => {
-    if (section === 'orders') void loadOrders();
+    const section = route.section;
+    if (section === 'pricing') void loadProducts();
     if (section === 'inventory') void loadInventory();
     if (section === 'staff') void loadIdentity();
     if (section === 'customers') void loadCustomers();
@@ -470,7 +454,7 @@ export default function AdminPage() {
     if (section === 'settings') void loadIntegrations();
   // Section-specific loaders read the authenticated cookie-backed session.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [section, authenticated]);
+  }, [route.section, authenticated]);
 
   async function signIn(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
@@ -494,88 +478,6 @@ export default function AdminPage() {
       setPassword('');
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Unable to sign in');
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function createProduct(event: FormEvent<HTMLFormElement>): Promise<void> {
-    event.preventDefault();
-    const amountMinor = minorUnits(price);
-    if (amountMinor === null || amountMinor < 0) {
-      setError('Enter a valid price with up to two decimal places.');
-      return;
-    }
-    const pkAmountMinor = pkPrice.trim() ? minorUnits(pkPrice.replaceAll(',', '')) : null;
-    if (pkPrice.trim() && (pkAmountMinor === null || pkAmountMinor <= 0)) {
-      setError('Enter a valid Pakistan price, or leave it empty to convert from AED.');
-      return;
-    }
-    setError('');
-    setSuccess('');
-    setLoading(true);
-    try {
-      await request<Product>('/products', 'POST', {
-        title,
-        slug,
-        description,
-        status: 'ACTIVE',
-        productType,
-        vendor: 'giftsnmoments',
-        tags: [],
-        storeIds: storeIdsText.split(',').map((id) => id.trim()).filter(Boolean),
-        personalizationFields: [],
-        variants: [
-          {
-            sku,
-            title: 'Default',
-            price: { amountMinor, currency: 'AED' },
-            marketPrices: pkAmountMinor ? [{ marketCode: 'PK', amountMinor: pkAmountMinor, currency: 'PKR' }] : [],
-            optionValues: {},
-            inventoryTracked: false,
-          },
-        ],
-        media: mediaUrl.trim()
-          ? [{ sourceUrl: mediaUrl.trim(), alt: title, position: 0 }]
-          : [],
-      });
-      setTitle('');
-      setSlug('');
-      setDescription('');
-      setProductType('');
-      setSku('');
-      setPrice('');
-      setPkPrice('');
-      setMediaUrl('');
-      setStoreIdsText('');
-      setSuccess('Product created and published.');
-      await loadProducts();
-      setSection('products');
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Unable to create product');
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function bulkSetStatus(status: Product['status']): Promise<void> {
-    setError('');
-    setSuccess('');
-    setLoading(true);
-    try {
-      const results = await Promise.allSettled(
-        selectedIds.map((id) => request<Product>(`/products/${encodeURIComponent(id)}`, 'PATCH', { status })),
-      );
-      await loadProducts();
-      const failed = results.filter((result) => result.status === 'rejected').length;
-      if (failed > 0) {
-        setError(`${results.length - failed} updated; ${failed} product update${failed === 1 ? '' : 's'} failed.`);
-        return;
-      }
-      setSelectedIds([]);
-      setSuccess(`Updated ${selectedIds.length} product${selectedIds.length === 1 ? '' : 's'}.`);
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Unable to update selected products');
     } finally {
       setLoading(false);
     }
@@ -608,73 +510,15 @@ export default function AdminPage() {
         imported += result.imported; failed += result.failed;
       }
       setSuccess(`Imported ${imported} product${imported === 1 ? '' : 's'}${failed ? `; ${failed} failed` : ''}.`);
-      await loadProducts();
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to import catalog CSV'); }
     finally { setLoading(false); }
   }
 
-  async function uploadProductMedia(file: File): Promise<void> {
-    if (!file.type.startsWith('image/')) { setError('Choose an image file.'); return; }
-    if (file.size > 20 * 1024 * 1024) { setError('Images must be 20 MB or smaller.'); return; }
+  async function exportProducts(): Promise<void> {
     setLoading(true); setError(''); setSuccess('');
-    try {
-      const safeName = file.name.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
-      const key = `products/${crypto.randomUUID()}-${safeName || 'image'}`;
-      const signed = await request<{ uploadUrl: string; publicUrl: string; expiresAt: string }>('/admin/integrations/media/upload', 'POST', { key });
-      const upload = await fetch(signed.uploadUrl, { method: 'PUT', headers: { 'content-type': file.type }, body: file });
-      if (!upload.ok) throw new Error('Media storage rejected the upload');
-      setMediaUrl(signed.publicUrl);
-      setSuccess('Image uploaded and attached to this product form.');
-    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to upload image'); }
+    try { downloadProducts(await request<Product[]>('/products')); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to export products'); }
     finally { setLoading(false); }
-  }
-
-  async function transitionOrder(orderId: string, status: string): Promise<void> {
-    setLoading(true);
-    setError('');
-    setSuccess('');
-    try {
-      await request<AdminOrder>(`/admin/orders/${encodeURIComponent(orderId)}/transitions`, 'POST', { status });
-      setSuccess(`Order moved to ${status.replaceAll('_', ' ').toLowerCase()}.`);
-      await loadOrders();
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Unable to update order');
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function refundOrder(order: AdminOrder): Promise<void> {
-    const remainingMinor = (order.totalMinor ?? 0) - (order.refundedMinor ?? 0);
-    const amount = window.prompt(
-      `Refund amount in ${order.currency ?? 'order currency'} (maximum ${(remainingMinor / 100).toFixed(2)}):`,
-      (remainingMinor / 100).toFixed(2),
-    );
-    if (amount === null) return;
-    const amountMinor = minorUnits(amount);
-    if (amountMinor === null || amountMinor <= 0 || amountMinor > remainingMinor) {
-      setError('Enter a positive refund amount that does not exceed the remaining paid balance.');
-      return;
-    }
-    const reason = window.prompt('Reason for this refund:');
-    if (!reason?.trim() || reason.trim().length < 3) return;
-    setLoading(true);
-    setError('');
-    setSuccess('');
-    try {
-      await request(
-        `/admin/orders/${encodeURIComponent(order.id)}/refunds`,
-        'POST',
-        { amountMinor, reason: reason.trim() },
-        { 'idempotency-key': `admin-${order.id}-${crypto.randomUUID()}` },
-      );
-      setSuccess('Refund submitted to the payment provider. Its final state will update by webhook.');
-      await loadOrders();
-    } catch (reasonValue) {
-      setError(reasonValue instanceof Error ? reasonValue.message : 'Unable to submit refund');
-    } finally {
-      setLoading(false);
-    }
   }
 
   async function adjustInventory(event: FormEvent<HTMLFormElement>): Promise<void> {
@@ -993,113 +837,120 @@ export default function AdminPage() {
     );
   }
 
+  const activeLabel = sections.find(([, id]) => id === route.section)?.[0] ?? 'Home';
+  const legacySection = !['overview', 'products', 'orders'].includes(route.section);
+  const signOut = () => {
+    void fetch('/api/admin/logout', { method: 'POST' });
+    setAuthenticated(false);
+    setProducts([]);
+  };
+
   return (
-    <div className="admin-shell">
-      <aside className="admin-sidebar">
-        <div className="admin-brand"><img src="/gnm-logo.png" alt="GNM Logo" width="86" height="42" /><span>Commerce</span></div>
-        <p className="admin-store-label">STORE MANAGEMENT</p>
-        <nav aria-label="Admin sections">
-          {sections.map(([label, id]) => (
-            <button
-              aria-current={section === id ? 'page' : undefined}
-              className={section === id ? 'admin-nav-link active' : 'admin-nav-link'}
-              key={id}
-              onClick={() => setSection(id)}
-              type="button"
-            >
-              <span>{label}</span>
-              {id === 'products' && <span className="admin-nav-count">{products.length}</span>}
-            </button>
-          ))}
-        </nav>
-        <button
-          className="admin-signout"
-          onClick={() => {
-            void fetch('/api/admin/logout', { method: 'POST' });
-            setAuthenticated(false);
-            setProducts([]);
-          }}
-          type="button"
-        >
-          Sign out
+    <div className="adm-root">
+      <header className="adm-topbar">
+        <button type="button" className="adm-topbar-menu" aria-label="Open navigation" aria-expanded={navOpen} onClick={() => setNavOpen((open) => !open)}>
+          <Icon name="menu" size={20} />
         </button>
-      </aside>
+        <a className="adm-topbar-brand" href="#overview" onClick={(event) => { event.preventDefault(); navigate('overview'); }}>
+          <img src="/gnm-logo.png" alt="Giftsnmoments" width="64" height="31" />
+          <span>Admin</span>
+        </a>
+        {permissions.includes('catalog.view') ? (
+          <form
+            className="adm-topbar-search"
+            role="search"
+            onSubmit={(event) => {
+              event.preventDefault();
+              setProductFilters({ ...emptyProductFilters, q: globalQuery.trim() });
+              setProductSearchKey((key) => key + 1);
+              navigate('products');
+            }}
+          >
+            <Icon name="search" size={16} />
+            <input type="search" placeholder="Search products" aria-label="Search products" value={globalQuery} onChange={(event) => setGlobalQuery(event.target.value)} />
+          </form>
+        ) : <span className="adm-topbar-spacer" />}
+        <button type="button" className="adm-topbar-account" onClick={signOut} title="Sign out">
+          <span className="adm-avatar" aria-hidden="true">G</span>
+          <span className="adm-topbar-account-label">Sign out</span>
+          <Icon name="logout" size={16} />
+        </button>
+      </header>
 
-      <main className="admin-content">
-        <header className="admin-topbar">
-          <span>giftsnmoments <span aria-hidden="true">/</span> Admin</span>
-          <span className="admin-account"><span className="admin-avatar">S</span> Store staff</span>
-        </header>
+      <div className="adm-body">
+        <aside className={navOpen ? 'adm-nav is-open' : 'adm-nav'} aria-label="Admin sections">
+          <nav>
+            {sections.map(([label, id, icon]) => (
+              <a
+                key={id}
+                href={`#${id}`}
+                aria-current={route.section === id ? 'page' : undefined}
+                className={route.section === id ? 'adm-nav-link is-active' : 'adm-nav-link'}
+                onClick={(event) => { event.preventDefault(); navigate(id); }}
+              >
+                <Icon name={icon} size={18} />
+                <span>{label}</span>
+              </a>
+            ))}
+          </nav>
+        </aside>
+        {navOpen ? <button type="button" className="adm-scrim" aria-label="Close navigation" onClick={() => setNavOpen(false)} /> : null}
 
-        <div className="admin-heading">
-          <div>
-            <p className="eyebrow">HEAD OFFICE</p>
-            <h1>{sections.find(([, id]) => id === section)?.[0] ?? 'Overview'}</h1>
-            <p className="admin-subtitle">Manage your giftsnmoments commerce operations.</p>
-          </div>
-          <button className="secondary-button" disabled={loading} onClick={() => void loadProducts()} type="button">
-            Refresh
-          </button>
-        </div>
+        <main className="adm-main">
+          {error ? <p className="adm-banner critical" role="alert">{error}</p> : null}
+          {success ? <p className="adm-banner success" role="status">{success}</p> : null}
 
-        {error && <p className="form-message" role="alert">{error}</p>}
-        {success && <p className="admin-success" role="status">{success}</p>}
+          {route.section === 'overview' && (
+            <Overview
+              request={request}
+              permissions={permissions}
+              userName=""
+              onOrders={(partial) => { setOrderFilters({ ...emptyOrderFilters, ...partial }); navigate('orders'); }}
+              onProducts={(partial) => { setProductFilters({ ...emptyProductFilters, ...partial }); setProductSearchKey((key) => key + 1); navigate('products'); }}
+              onOpenOrder={(id) => navigate(`orders/${encodeURIComponent(id)}`)}
+            />
+          )}
 
-        {section === 'overview' && (
-          <>
-            <div className="admin-stats">
-              <article><span>Products</span><strong>{products.length}</strong><small>In your permitted catalog scope</small></article>
-              <article><span>Published</span><strong>{activeProducts}</strong><small>Visible on the storefront</small></article>
-              <article><span>Drafts</span><strong>{products.filter((product) => product.status === 'DRAFT').length}</strong><small>Not yet published</small></article>
-            </div>
-            <section className="admin-panel">
-              <div className="admin-panel-heading"><div><h2>Recent products</h2><p>Products available to your staff role and store scope.</p></div><button className="text-button" onClick={() => setSection('products')} type="button">View catalog</button></div>
-              <ProductTable products={products.slice(0, 5)} selectedIds={selectedIds} onSelect={setSelectedIds} />
-            </section>
-          </>
-        )}
+          {route.section === 'products' && (route.isNew || route.id ? (
+            <ProductEditor
+              key={route.id ?? 'new'}
+              request={request}
+              productId={route.id}
+              canManage={permissions.includes('catalog.manage')}
+              onBack={() => navigate('products')}
+              onSaved={(id) => navigate(`products/${encodeURIComponent(id)}`)}
+            />
+          ) : (
+            <ProductsIndex
+              key={productSearchKey}
+              request={request}
+              filters={productFilters}
+              onFilters={setProductFilters}
+              onOpen={(id) => navigate(`products/${encodeURIComponent(id)}`)}
+              onCreate={() => navigate('products/new')}
+              onImport={importProducts}
+              onExport={exportProducts}
+              canManage={permissions.includes('catalog.manage')}
+              busy={loading}
+            />
+          ))}
 
-        {section === 'products' && (
-          <div className="admin-two-column">
-            <section className="admin-panel">
-              <div className="admin-panel-heading">
-                <div><h2>Catalog</h2><p>Create, publish, and bulk update products.</p></div>
-                <div className="admin-order-actions"><label className="table-action">Import CSV<input accept=".csv,text/csv" className="sr-only" disabled={loading} onChange={(event) => { const file = event.target.files?.[0]; if (file) void importProducts(file); event.target.value = ''; }} type="file" /></label><button className="secondary-button" onClick={() => downloadProducts(products)} type="button">Export CSV</button></div>
-              </div>
-              {selectedIds.length > 0 && (
-                <div className="bulk-toolbar">
-                  <span>{selectedIds.length} selected</span>
-                  <button onClick={() => void bulkSetStatus('ACTIVE')} type="button">Publish</button>
-                  <button onClick={() => void bulkSetStatus('DRAFT')} type="button">Set draft</button>
-                  <button onClick={() => void bulkSetStatus('ARCHIVED')} type="button">Archive</button>
-                </div>
-              )}
-              {loading ? <p className="admin-empty">Loading catalog…</p> : <ProductTable products={products} selectedIds={selectedIds} onSelect={setSelectedIds} />}
-            </section>
-            <section className="admin-panel">
-              <div className="admin-panel-heading"><div><h2>Add product</h2><p>New products are published after saving.</p></div></div>
-              <form className="admin-product-form" onSubmit={(event) => void createProduct(event)}>
-                <label className="admin-field">Title<input required maxLength={240} value={title} onChange={(event) => setTitle(event.target.value)} /></label>
-                <label className="admin-field">URL handle<input required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" value={slug} onChange={(event) => setSlug(event.target.value)} /></label>
-                <label className="admin-field">Product type<input maxLength={120} value={productType} onChange={(event) => setProductType(event.target.value)} /></label>
-                <label className="admin-field">Description<textarea rows={4} value={description} onChange={(event) => setDescription(event.target.value)} /></label>
-                <div className="admin-form-row">
-                  <label className="admin-field">SKU<input required value={sku} onChange={(event) => setSku(event.target.value)} /></label>
-                  <label className="admin-field">Price (AED)<input inputMode="decimal" required value={price} onChange={(event) => setPrice(event.target.value)} /></label>
-                </div>
-                {permissions.includes('pricing.manage') ? (
-                  <label className="admin-field">Pakistan price (PKR) <span className="admin-field-note">Optional. Empty = converted from AED automatically.</span><input inputMode="decimal" placeholder="Auto" value={pkPrice} onChange={(event) => setPkPrice(event.target.value)} /></label>
-                ) : null}
-                <label className="admin-field">Media URL <span className="admin-field-note">Paste an approved URL or upload an image below.</span><input type="url" value={mediaUrl} onChange={(event) => setMediaUrl(event.target.value)} /></label>
-                <label className="admin-field">Upload image <span className="admin-field-note">Stored in tenant-namespaced R2 media when configured.</span><input accept="image/*" disabled={loading} onChange={(event) => { const file = event.target.files?.[0]; if (file) void uploadProductMedia(file); event.target.value = ''; }} type="file" /></label>
-                <label className="admin-field">Store IDs <span className="admin-field-note">Optional for owners; scoped staff must enter only stores they can access.</span><input value={storeIdsText} onChange={(event) => setStoreIdsText(event.target.value)} /></label>
-                <button className="primary-button full" disabled={loading} type="submit">Create and publish</button>
-              </form>
-            </section>
-          </div>
-        )}
+          {route.section === 'orders' && (
+            <OrdersIndex
+              request={request}
+              filters={orderFilters}
+              onFilters={setOrderFilters}
+              openOrderId={route.id}
+              onOpenOrder={(id) => navigate(id ? `orders/${encodeURIComponent(id)}` : 'orders')}
+              permissions={permissions}
+              locationNames={locationNames}
+            />
+          )}
 
-        {section === 'pricing' && (
+          {legacySection ? (
+            <div className="adm-page wide adm-legacy">
+              <PageHeader title={activeLabel} />
+        {route.section === 'pricing' && (
           <PricingSection
             canManagePricing={permissions.includes('pricing.manage')}
             onError={(message) => { setSuccess(''); setError(message); }}
@@ -1109,55 +960,7 @@ export default function AdminPage() {
           />
         )}
 
-        {section === 'orders' && (
-          <section className="admin-panel">
-            <div className="admin-panel-heading">
-              <div><h2>Orders</h2><p>Fulfillment actions are limited to your assigned locations.</p></div>
-              <button className="secondary-button" disabled={loading} onClick={() => void loadOrders()} type="button">Refresh orders</button>
-            </div>
-            {orders.length === 0 ? <p className="admin-empty">No orders in your operational scope.</p> : (
-              <div className="admin-table-wrap">
-                <table className="admin-table">
-                  <thead><tr><th>Order</th><th>Customer</th><th>Status</th><th>Location</th><th>Total</th><th>Action</th></tr></thead>
-                  <tbody>
-                    {orders.map((order) => (
-                      <tr key={order.id}>
-                        <td><strong>{order.number}</strong><small>{order.createdAt ? new Date(order.createdAt).toLocaleString('en-AE') : order.id}</small></td>
-                        <td>{order.customerName ?? '—'}</td>
-                        <td><span className={`status-pill status-${order.status.toLowerCase()}`}>{order.status.replaceAll('_', ' ')}</span></td>
-                        <td>{order.fulfillmentLocationId}</td>
-                        <td>{order.totalMinor !== undefined && order.currency ? new Intl.NumberFormat('en-AE', { style: 'currency', currency: order.currency }).format(order.totalMinor / 100) : '—'}</td>
-                        <td><div className="admin-order-actions">
-                          {(nextOrderStatuses[order.status] ?? []).length ? (
-                            <select
-                              aria-label={`Update ${order.number}`}
-                              defaultValue=""
-                              disabled={loading}
-                              onChange={(event) => {
-                                if (event.target.value) void transitionOrder(order.id, event.target.value);
-                                event.target.value = '';
-                              }}
-                            >
-                              <option value="">Choose action</option>
-                              {(nextOrderStatuses[order.status] ?? []).map((status) => <option key={status} value={status}>{status.replaceAll('_', ' ')}</option>)}
-                            </select>
-                          ) : <span>No fulfillment action</span>}
-                          {order.paymentProvider && order.paymentProvider !== 'cod' &&
-                            (order.totalMinor ?? 0) > (order.refundedMinor ?? 0) &&
-                            ['PAID', 'CONFIRMED', 'PREPARING', 'READY_FOR_DISPATCH', 'DISPATCHED', 'DELIVERED', 'PARTIALLY_REFUNDED', 'RETURNED'].includes(order.status) && (
-                              <button className="table-action" disabled={loading} onClick={() => void refundOrder(order)} type="button">Refund</button>
-                            )}
-                        </div></td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </section>
-        )}
-
-        {section === 'inventory' && (
+        {route.section === 'inventory' && (
           <div className="admin-two-column">
             <section className="admin-panel">
               <div className="admin-panel-heading"><div><h2>Inventory</h2><p>On-hand, reserved, and available stock by fulfillment location.</p></div></div>
@@ -1200,7 +1003,7 @@ export default function AdminPage() {
           </div>
         )}
 
-        {section === 'staff' && (
+        {route.section === 'staff' && (
           <div className="admin-two-column">
             <div>
               <section className="admin-panel">
@@ -1257,7 +1060,7 @@ export default function AdminPage() {
           </div>
         )}
 
-        {section === 'customers' && (
+        {route.section === 'customers' && (
           <section className="admin-panel">
             <div className="admin-panel-heading">
               <div><h2>Customers</h2><p>Customer records are limited to orders inside your assigned operational scope.</p></div>
@@ -1282,7 +1085,7 @@ export default function AdminPage() {
           </section>
         )}
 
-        {section === 'content' && (
+        {route.section === 'content' && (
           <div className="admin-two-column">
             <div>
               <section className="admin-panel"><div className="admin-panel-heading"><div><h2>Pages</h2><p>Localized page content and SEO fields are stored in the CMS.</p></div></div>{pages.length === 0 ? <p className="admin-empty">No CMS pages yet.</p> : <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Page</th><th>Locale</th><th>Status</th><th>Action</th></tr></thead><tbody>{pages.map((page) => <tr key={page.id}><td><strong>{page.title}</strong><small>/{page.slug}</small></td><td>{page.locale}</td><td><span className={`status-pill status-${page.status.toLowerCase()}`}>{page.status}</span></td><td><select aria-label={`Change ${page.title} status`} disabled={loading} value={page.status} onChange={(event) => void setPageStatus(page, event.target.value as ContentPage['status'])}><option value="DRAFT">Draft</option><option value="PUBLISHED">Published</option><option value="ARCHIVED">Archived</option></select></td></tr>)}</tbody></table></div>}</section>
@@ -1292,11 +1095,11 @@ export default function AdminPage() {
           </div>
         )}
 
-        {section === 'audit' && (
+        {route.section === 'audit' && (
           <section className="admin-panel"><div className="admin-panel-heading"><div><h2>Activity log</h2><p>Tenant-scoped administrative changes without sensitive request payloads.</p></div><button className="secondary-button" onClick={() => void loadAudit()} type="button">Refresh</button></div>{auditEvents.length === 0 ? <p className="admin-empty">No activity has been recorded.</p> : <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Time</th><th>Action</th><th>Resource</th><th>Actor</th></tr></thead><tbody>{auditEvents.map((event) => <tr key={event.id}><td>{event.createdAt ? new Date(event.createdAt).toLocaleString('en-AE') : '—'}</td><td><strong>{event.action}</strong></td><td>{event.resourceType}<small>{event.resourceId}</small></td><td>{event.actorUserId}</td></tr>)}</tbody></table></div>}</section>
         )}
 
-        {section === 'markets' && (
+        {route.section === 'markets' && (
           <div className="admin-two-column">
             <div>
               <section className="admin-panel"><div className="admin-panel-heading"><div><h2>Markets and geography</h2><p>Head office hierarchy used by staff scope, pricing, delivery, and inventory.</p></div></div>{markets.geographies.length === 0 ? <p className="admin-empty">No geography records are visible in your scope.</p> : <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Name</th><th>Kind</th><th>Code</th><th>Locale</th><th>Currency</th></tr></thead><tbody>{markets.geographies.map((geo) => <tr key={geo.id}><td><strong>{geo.name}</strong><small>{geo.id}</small></td><td>{geo.kind}</td><td>{geo.code}</td><td>{geo.locale}</td><td>{geo.currency}</td></tr>)}</tbody></table></div>}</section>
@@ -1313,7 +1116,7 @@ export default function AdminPage() {
           </div>
         )}
 
-        {section === 'marketing' && (
+        {route.section === 'marketing' && (
           <div className="admin-two-column">
             <div>
               <div className="admin-stats"><article><span>Promotions</span><strong>{marketing.promotions.length}</strong><small>Discount and delivery offers</small></article><article><span>Segments</span><strong>{marketing.segments.length}</strong><small>Rule-based audiences</small></article><article><span>Abandoned carts</span><strong>{marketing.abandonedCheckoutCount}</strong><small>Active carts idle over one hour</small></article></div>
@@ -1331,7 +1134,7 @@ export default function AdminPage() {
           </div>
         )}
 
-        {section === 'settings' && (
+        {route.section === 'settings' && (
           <div className="admin-two-column">
             <section className="admin-panel">
               <div className="admin-panel-heading"><div><h2>Search and analytics</h2><p>OAuth tokens are encrypted at rest and never returned to this browser.</p></div><button className="secondary-button" onClick={() => void loadIntegrations()} type="button">Refresh</button></div>
@@ -1344,39 +1147,10 @@ export default function AdminPage() {
           </div>
         )}
 
-      </main>
-    </div>
-  );
-}
-
-function ProductTable({
-  products,
-  selectedIds,
-  onSelect,
-}: {
-  products: Product[];
-  selectedIds: string[];
-  onSelect: (ids: string[]) => void;
-}) {
-  if (products.length === 0) return <p className="admin-empty">No products in this catalog scope yet.</p>;
-  return (
-    <div className="admin-table-wrap">
-      <table className="admin-table">
-        <thead>
-          <tr><th><span className="sr-only">Select</span></th><th>Product</th><th>Status</th><th>SKU</th><th>Price</th></tr>
-        </thead>
-        <tbody>
-          {products.map((product) => (
-            <tr key={product.id}>
-              <td><input aria-label={`Select ${product.title}`} checked={selectedIds.includes(product.id)} onChange={(event) => onSelect(event.target.checked ? [...selectedIds, product.id] : selectedIds.filter((id) => id !== product.id))} type="checkbox" /></td>
-              <td><strong>{product.title}</strong><small>/{product.slug}</small></td>
-              <td><span className={`status-pill status-${product.status.toLowerCase()}`}>{product.status}</span></td>
-              <td>{product.variants[0]?.sku ?? '—'}</td>
-              <td>{product.variants[0] ? new Intl.NumberFormat('en-AE', { style: 'currency', currency: product.variants[0].price.currency }).format(product.variants[0].price.amountMinor / 100) : '—'}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+            </div>
+          ) : null}
+        </main>
+      </div>
     </div>
   );
 }

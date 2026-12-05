@@ -30,6 +30,8 @@ import {
   type StorefrontCheckoutService,
 } from './checkout.js';
 import { deliveryOptionsQuerySchema, type StorefrontDeliveryService } from './delivery-options.js';
+import { orderIndexQuerySchema, type AdminOrderIndexService } from './order-index.js';
+import { productIndexQuerySchema, type AdminProductIndexService } from './product-index.js';
 import type {
   PaymentProviderName,
   WebhookRequest,
@@ -854,7 +856,7 @@ export function createMongoCatalogService(): CatalogService {
     },
     async update(orgId, actor, id, input) {
       requirePermission(actor, 'catalog.manage');
-      assertProductScope(actor, input.storeIds);
+      if (input.storeIds !== undefined) assertProductScope(actor, input.storeIds);
       const document = await Product.findOneAndUpdate(
         {
           orgId,
@@ -994,6 +996,8 @@ interface AppDependencies {
   storefrontCatalog?: StorefrontCatalogService;
   checkout?: StorefrontCheckoutService;
   delivery?: StorefrontDeliveryService;
+  productIndex?: AdminProductIndexService;
+  orderIndex?: AdminOrderIndexService;
   payments?: PaymentOperationsService;
   paymentWebhookOrgId?: string;
   resolveStorefront?: (host: string) => Promise<{ orgId: string } | null>;
@@ -1844,6 +1848,24 @@ export async function buildApp(dependencies: AppDependencies) {
       });
     }
 
+    if (dependencies.productIndex) {
+      routes.get('/admin/products/search', async (request) => {
+        const { orgId, actor } = request.session;
+        requirePermission(actor, 'catalog.view');
+        const input = productIndexQuerySchema.parse(request.query);
+        return { data: await dependencies.productIndex!.search(orgId, actor, input) };
+      });
+    }
+
+    if (dependencies.orderIndex) {
+      routes.get('/admin/orders/search', async (request) => {
+        const { orgId, actor } = request.session;
+        requirePermission(actor, 'orders.view');
+        const input = orderIndexQuerySchema.parse(request.query);
+        return { data: await dependencies.orderIndex!.search(orgId, actor, input) };
+      });
+    }
+
     routes.get('/products', async (request) => {
       const { orgId, actor } = request.session;
       return {
@@ -1896,7 +1918,8 @@ export async function buildApp(dependencies: AppDependencies) {
       const { orgId, actor } = request.session;
       requirePermission(actor, 'catalog.manage');
       const input = productUpdateSchema.parse(request.body);
-      assertProductScope(actor, input.storeIds);
+      // Store assignment is checked only when it changes; the product itself is scope-checked on load.
+      if (input.storeIds !== undefined) assertProductScope(actor, input.storeIds);
       if (input.variants) {
         const current = await dependencies.catalog.get(orgId, actor, request.params.id);
         if (!current || !canAccessProduct(actor, current)) throw new AppError('NOT_FOUND', 404, 'Product not found');

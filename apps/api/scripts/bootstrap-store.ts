@@ -11,10 +11,12 @@ import {
 import { rateToMicros } from '@gnm/commerce';
 import { fetchExchangeRates } from '@gnm/integrations';
 import { defaultRoles } from '@gnm/shared';
+import { ensureMultanFulfilment } from './fulfilment.js';
 
 const mongoUri = process.env.MONGODB_URI;
 const orgId = process.env.STOREFRONT_ORG_ID;
 if (!mongoUri || !orgId) throw new Error('MONGODB_URI and STOREFRONT_ORG_ID are required');
+const tenantId: string = orgId;
 if (!process.argv.includes('--commit')) throw new Error('Refusing to write without --commit');
 
 function basisPoints(name: string): number {
@@ -136,6 +138,8 @@ await PricingMarket.updateOne(
   { upsert: true },
 );
 
+const multanLocationId = await ensureMultanFulfilment(tenantId);
+
 for (const role of defaultRoles) {
   await Role.updateOne(
     { orgId, name: role.name },
@@ -146,5 +150,5 @@ for (const role of defaultRoles) {
 
 await disconnectDatabase();
 process.stdout.write(
-  `${JSON.stringify({ orgId, collections: collections.length, roles: defaultRoles.length, deliveryCountries: ['AE', 'PK'], taxRateBasisPoints, pkTaxRateBasisPoints, pkRateMicros: pkRate?.rateMicros ?? existingPk?.rateMicros ?? null }, null, 2)}\n`,
+  `${JSON.stringify({ orgId, collections: collections.length, roles: defaultRoles.length, deliveryCountries: ['AE', 'PK'], fulfilmentLocationId: multanLocationId, taxRateBasisPoints, pkTaxRateBasisPoints, pkRateMicros: pkRate?.rateMicros ?? existingPk?.rateMicros ?? null }, null, 2)}\n`,
 );

@@ -15,4 +15,9 @@ describe('productUpdateSchema', () => {
     });
     expect(parsed.variants?.[0]?.marketPrices).toEqual([]);
   });
+
+  it('keeps the storage key and origin of product images', () => {
+    const media = [{ sourceUrl: 'https://cdn.example/a.jpg', storageKey: 'orgs/o/products/a.jpg', originUrl: 'https://old.example/a.jpg', alt: 'A', position: 0 }];
+    expect(productUpdateSchema.parse({ media }).media).toEqual(media);
+  });
 });

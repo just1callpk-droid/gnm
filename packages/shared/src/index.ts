@@ -249,6 +249,10 @@ export const productInputSchema = z.object({
     .array(
       z.object({
         sourceUrl: z.string().min(1),
+        /** Object-storage key when the image lives in our bucket; kept so edits don't orphan it. */
+        storageKey: z.string().max(500).optional(),
+        /** Where the image was copied from. */
+        originUrl: z.string().max(2000).optional(),
         alt: z.string().default(''),
         position: z.number().int().nonnegative(),
       }),

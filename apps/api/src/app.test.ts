@@ -273,6 +273,29 @@ describe('commerce API', () => {
     await app.close();
   });
 
+  it('lets a scoped manager update an in-scope product without resending its stores', async () => {
+    const scopedActor: Actor = {
+      ...manager,
+      scope: { all: false, countryIds: [], cityIds: [], storeIds: ['store_a'], locationIds: [] },
+    };
+    const app = await buildApp({
+      catalog: createCatalog(),
+      resolveSession: async (token) =>
+        token === 'scoped-manager' ? { orgId: 'org_a', actor: scopedActor } : null,
+    });
+
+    const response = await app.inject({
+      method: 'PATCH',
+      url: '/api/v1/products/product_a',
+      headers: { authorization: 'Bearer scoped-manager' },
+      payload: { status: 'ARCHIVED' },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json().data.status).toBe('ARCHIVED');
+    await app.close();
+  });
+
   it('requires scoped managers to assign new products only within their stores', async () => {
     const scopedActor: Actor = {
       ...manager,
