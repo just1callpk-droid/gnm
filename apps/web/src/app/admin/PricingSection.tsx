@@ -17,6 +17,7 @@ export type PricingMarket = {
   rateUpdatedAt: string | null;
   markupBasisPoints: number;
   roundToMinor: number;
+  platformFeeMinor: number;
 };
 
 type MarketPrice = { marketCode: string; amountMinor: number; currency: string };
@@ -132,23 +133,24 @@ export function PricingSection({
   async function saveMarket(event: FormEvent<HTMLFormElement>, market: PricingMarket): Promise<void> {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    const rateMode = form.get('rateMode') === 'MANUAL' ? 'MANUAL' : 'AUTO';
-    const manualRate = String(form.get('manualRate') ?? '').trim();
-    const markup = String(form.get('markup') ?? '0').trim();
-    const rounding = toMinor(String(form.get('rounding') ?? '1'));
-    const markupMatch = /^(\d{1,3})(?:\.(\d{1,2}))?$/.exec(markup);
-    if (!markupMatch) return onError('Markup must be a percentage such as 0, 5 or 12.5.');
-    if (!rounding || rounding < 1) return onError('Rounding must be at least 0.01.');
-    if (rateMode === 'MANUAL' && !/^\d{1,9}(\.\d{1,12})?$/.test(manualRate)) return onError('Enter the manual rate, for example 75.80.');
-    const markupBasisPoints = Number(markupMatch[1]) * 100 + Number((markupMatch[2] ?? '').padEnd(2, '0'));
+    const platformFeeMinor = toMinor(String(form.get('platformFee') ?? '0') || '0');
+    if (platformFeeMinor === null) return onError('Platform fee must be an amount such as 0 or 9.');
+    let conversion: Record<string, unknown> = {};
+    if (!market.base) {
+      const rateMode = form.get('rateMode') === 'MANUAL' ? 'MANUAL' : 'AUTO';
+      const manualRate = String(form.get('manualRate') ?? '').trim();
+      const markup = String(form.get('markup') ?? '0').trim();
+      const rounding = toMinor(String(form.get('rounding') ?? '1'));
+      const markupMatch = /^(\d{1,3})(?:\.(\d{1,2}))?$/.exec(markup);
+      if (!markupMatch) return onError('Markup must be a percentage such as 0, 5 or 12.5.');
+      if (!rounding || rounding < 1) return onError('Rounding must be at least 0.01.');
+      if (rateMode === 'MANUAL' && !/^\d{1,9}(\.\d{1,12})?$/.test(manualRate)) return onError('Enter the manual rate, for example 75.80.');
+      const markupBasisPoints = Number(markupMatch[1]) * 100 + Number((markupMatch[2] ?? '').padEnd(2, '0'));
+      conversion = { rateMode, ...(rateMode === 'MANUAL' ? { manualRate } : {}), markupBasisPoints, roundToMinor: rounding };
+    }
     setBusy(true);
     try {
-      await request(`/admin/pricing/markets/${encodeURIComponent(market.code)}`, 'PATCH', {
-        rateMode,
-        ...(rateMode === 'MANUAL' ? { manualRate } : {}),
-        markupBasisPoints,
-        roundToMinor: rounding,
-      });
+      await request(`/admin/pricing/markets/${encodeURIComponent(market.code)}`, 'PATCH', { ...conversion, platformFeeMinor });
       setEditing(null);
       await loadMarkets();
       await onSaved(`${market.name} pricing updated. Storefront prices follow within a few minutes.`);
@@ -201,7 +203,7 @@ export function PricingSection({
         </div>
         <div className="admin-table-wrap">
           <table className="admin-table">
-            <thead><tr><th>Market</th><th>Rate</th><th>Markup</th><th>Round up to</th><th /></tr></thead>
+            <thead><tr><th>Market</th><th>Rate</th><th>Markup</th><th>Round up to</th><th>Platform fee</th><th /></tr></thead>
             <tbody>
               {markets.map((market) => (
                 <tr key={market.code}>
@@ -212,7 +214,8 @@ export function PricingSection({
                   </td>
                   <td>{market.base ? '—' : `${(market.markupBasisPoints / 100).toFixed(2).replace(/\.00$/, '')}%`}</td>
                   <td>{market.base ? '—' : money(market.roundToMinor, market.currency)}</td>
-                  <td>{!market.base && canManagePricing ? <button className="text-button" onClick={() => setEditing(editing === market.code ? null : market.code)} type="button">{editing === market.code ? 'Close' : 'Edit'}</button> : null}</td>
+                  <td>{market.platformFeeMinor ? money(market.platformFeeMinor, market.currency) : 'None'}</td>
+                  <td>{canManagePricing ? <button className="text-button" onClick={() => setEditing(editing === market.code ? null : market.code)} type="button">{editing === market.code ? 'Close' : 'Edit'}</button> : null}</td>
                 </tr>
               ))}
             </tbody>
@@ -220,6 +223,10 @@ export function PricingSection({
         </div>
         {markets.filter((market) => market.code === editing).map((market) => (
           <form className="admin-product-form admin-panel-spaced" key={market.code} onSubmit={(event) => void saveMarket(event, market)}>
+            <label className="admin-field">Platform fee ({market.currency}) <span className="admin-field-note">Added to every order in {market.name}; 0 for none</span>
+              <input defaultValue={fromMinor(market.platformFeeMinor ?? 0)} inputMode="decimal" name="platformFee" />
+            </label>
+            {market.base ? null : <>
             <div className="admin-form-row">
               <label className="admin-field">Exchange rate
                 <select defaultValue={market.rateMode} name="rateMode">
@@ -239,6 +246,7 @@ export function PricingSection({
                 <input defaultValue={fromMinor(market.roundToMinor)} inputMode="decimal" name="rounding" />
               </label>
             </div>
+            </>}
             <button className="primary-button full" disabled={busy} type="submit">Save {market.name}</button>
           </form>
         ))}

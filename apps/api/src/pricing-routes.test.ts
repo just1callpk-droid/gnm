@@ -21,7 +21,7 @@ const unusedCatalog: CatalogService = {
 const pk: PricingMarketView = {
   code: 'PK', name: 'Pakistan', currency: 'PKR', baseCurrency: 'AED', base: false, active: true,
   rateMode: 'AUTO', rate: '75.812345', rateSource: 'open.er-api.com', rateUpdatedAt: null,
-  markupBasisPoints: 0, roundToMinor: 1000,
+  markupBasisPoints: 0, roundToMinor: 1000, platformFeeMinor: 0,
 };
 
 function fakePricing(calls: Array<{ method: string; orgId: string; code?: string; input?: unknown }>): AdminPricingService {

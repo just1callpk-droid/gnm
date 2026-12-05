@@ -16,6 +16,7 @@ export interface PricingMarketView {
   rateUpdatedAt: string | null;
   markupBasisPoints: number;
   roundToMinor: number;
+  platformFeeMinor: number;
 }
 
 export interface AdminPricingService {
@@ -37,6 +38,7 @@ export function toPricingMarketView(market: StoredPricingMarket): PricingMarketV
     rateUpdatedAt: market.rateUpdatedAt ? market.rateUpdatedAt.toISOString() : null,
     markupBasisPoints: market.markupBasisPoints,
     roundToMinor: market.roundToMinor,
+    platformFeeMinor: market.platformFeeMinor ?? 0,
   };
 }
 
@@ -61,6 +63,7 @@ export function createMongoAdminPricingService(): AdminPricingService {
       if (input.active !== undefined) set.active = input.active;
       if (input.markupBasisPoints !== undefined) set.markupBasisPoints = input.markupBasisPoints;
       if (input.roundToMinor !== undefined) set.roundToMinor = input.roundToMinor;
+      if (input.platformFeeMinor !== undefined) set.platformFeeMinor = input.platformFeeMinor;
       if (input.rateMode !== undefined) set.rateMode = input.rateMode;
       if (input.manualRate !== undefined) {
         if (rateMode !== 'MANUAL') {
@@ -69,7 +72,7 @@ export function createMongoAdminPricingService(): AdminPricingService {
         set.rateMicros = rateToMicros(input.manualRate);
         set.rateSource = 'manual';
         set.rateUpdatedAt = new Date();
-      } else if (rateMode === 'MANUAL' && market.rateMicros === null) {
+      } else if (!market.base && rateMode === 'MANUAL' && market.rateMicros === null) {
         throw new AppError('MANUAL_RATE_REQUIRED', 400, 'A manual rate is required');
       }
       const [updated] = await Promise.all([

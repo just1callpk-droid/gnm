@@ -126,14 +126,32 @@ export async function removeCartLine(variantSku: string): Promise<CartView> {
   );
 }
 
+export type PaymentProvider = 'cod' | 'safepay' | 'jazzcash' | 'easypaisa' | 'azanpay';
+
+export interface CheckoutAddress {
+  country: string;
+  city: string;
+  /** Apartment & floor no. / villa no. */
+  line1: string;
+  building?: string;
+  floor?: string;
+  directions?: string;
+  addressType?: 'HOME' | 'OFFICE' | 'OTHER';
+  postalCode?: string;
+}
+
 export async function checkoutCart(input: {
+  /** The sender: pays, and gets order updates. */
   customer: { email: string; name: string; phone: string };
-  shippingAddress: { country: string; city: string; line1: string; postalCode?: string };
-  provider: 'cod' | 'safepay' | 'jazzcash' | 'easypaisa' | 'azanpay';
+  recipient?: { name: string; phone: string };
+  surpriseGift?: boolean;
+  shippingAddress: CheckoutAddress;
+  provider: PaymentProvider;
   promotionCode?: string;
   /** Local delivery date (YYYY-MM-DD) and slot from `loadDeliveryOptions`; required when the zone has slots. */
   delivery?: { date?: string; slotCode?: string };
   giftMessage?: string;
+  deliveryInstructions?: string;
 }): Promise<{
   orderId: string;
   orderNumber: string;
@@ -198,4 +216,48 @@ export async function loadDeliveryOptions(input: {
   if (input.subtotalMinor !== undefined) params.set('subtotalMinor', String(input.subtotalMinor));
   if (input.days !== undefined) params.set('days', String(input.days));
   return request(`/storefront/delivery/options?${params.toString()}`);
+}
+
+/** Sets a line's quantity (and personalisation) by re-adding it: the API replaces an existing line for the same SKU. */
+export async function updateCartLine(
+  line: Pick<CartLine, 'productId' | 'variantSku' | 'personalization'>,
+  currency: string,
+  changes: { quantity: number; personalization?: Record<string, string> },
+): Promise<CartView> {
+  return addToCart({
+    productId: line.productId,
+    variantSku: line.variantSku,
+    currency,
+    quantity: changes.quantity,
+    personalization: changes.personalization ?? line.personalization,
+  });
+}
+
+export interface CartQuote {
+  currency: string;
+  subtotalMinor: number;
+  discountMinor: number;
+  deliveryMinor: number;
+  platformFeeMinor: number;
+  taxMinor: number;
+  totalMinor: number;
+  promotionCode?: string;
+}
+
+/** Server-side totals for the cart page: items, delivery, platform fee, tax and a discount code. */
+export async function quoteCart(input: {
+  shippingAddress: { country: string; city: string };
+  delivery?: { date?: string; slotCode?: string };
+  promotionCode?: string;
+  customerEmail?: string;
+}): Promise<CartQuote> {
+  const cart = identity();
+  if (!cart) throw new Error('Cart not found');
+  return request(`/storefront/carts/${cart.id}/quote`, { method: 'POST', body: JSON.stringify(input) }, cart.token);
+}
+
+/** Payment methods this store can take for a currency, online gateways first, cash on delivery last. */
+export async function loadPaymentMethods(currency: string): Promise<PaymentProvider[]> {
+  const result = await request<{ methods: PaymentProvider[] }>(`/storefront/payment-methods?currency=${encodeURIComponent(currency)}`);
+  return result.methods;
 }

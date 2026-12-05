@@ -62,14 +62,28 @@ interface OrderDetail {
   createdAt?: string;
   fulfillmentLocationId: string;
   customer: { email: string; name: string; phone: string };
-  shippingAddress: { country: string; city: string; line1: string; postalCode?: string };
+  shippingAddress: {
+    country: string;
+    city: string;
+    line1: string;
+    building?: string;
+    floor?: string;
+    directions?: string;
+    addressType?: 'HOME' | 'OFFICE' | 'OTHER';
+    postalCode?: string;
+  };
+  recipient?: { name: string; phone: string };
+  surpriseGift?: boolean;
+  deliveryInstructions?: string;
   lines: Array<{ productId: string; variantSku: string; title: string; quantity: number; unitPriceMinor: number; totalMinor: number; personalization: Record<string, string> }>;
-  totals: { subtotalMinor: number; discountMinor: number; deliveryMinor: number; taxMinor: number; totalMinor: number };
+  totals: { subtotalMinor: number; discountMinor: number; deliveryMinor: number; platformFeeMinor?: number; taxMinor: number; totalMinor: number };
   delivery?: { date: string; slotCode?: string; sameDay: boolean };
   giftMessage?: string;
   statusHistory: Array<{ status: string; at: string; actorId: string; note?: string }>;
   refunds: Array<{ id: string; amountMinor: number; status: string; reason: string; createdAt?: string }>;
 }
+
+const addressTypeLabel = { HOME: 'Home', OFFICE: 'Office', OTHER: 'Other' } as const;
 
 const nextStatuses: Record<string, string[]> = {
   CONFIRMED: ['PREPARING', 'CANCELLED'],
@@ -394,6 +408,7 @@ function OrderDrawer({
                   <div><dt>Subtotal</dt><dd>{money(order.totals.subtotalMinor, currency)}</dd></div>
                   {order.totals.discountMinor ? <div><dt>Discount</dt><dd>−{money(order.totals.discountMinor, currency)}</dd></div> : null}
                   <div><dt>Delivery</dt><dd>{order.totals.deliveryMinor ? money(order.totals.deliveryMinor, currency) : 'Free'}</dd></div>
+                  {order.totals.platformFeeMinor ? <div><dt>Platform fee</dt><dd>{money(order.totals.platformFeeMinor, currency)}</dd></div> : null}
                   {order.totals.taxMinor ? <div><dt>Tax</dt><dd>{money(order.totals.taxMinor, currency)}</dd></div> : null}
                   <div className="is-total"><dt>Total</dt><dd>{money(order.totals.totalMinor, currency)}</dd></div>
                   {order.refundedMinor ? <div><dt>Refunded</dt><dd>−{money(order.refundedMinor, currency)}</dd></div> : null}
@@ -403,13 +418,23 @@ function OrderDrawer({
               <section className="adm-drawer-section">
                 <h3>Delivery</h3>
                 <p><strong>{deliveryLabel(order.delivery)}</strong>{order.delivery?.sameDay ? <> <Badge tone="attention">Same day</Badge></> : null}</p>
-                <p>{order.shippingAddress.line1}<br />{order.shippingAddress.city}{order.shippingAddress.postalCode ? ` ${order.shippingAddress.postalCode}` : ''}, {order.shippingAddress.country}</p>
+                {order.recipient ? (
+                  <p><strong>{order.recipient.name}</strong><br /><a href={`tel:${order.recipient.phone}`}>{order.recipient.phone}</a></p>
+                ) : null}
+                <p>
+                  {order.shippingAddress.addressType ? <span className="adm-subdued small">{addressTypeLabel[order.shippingAddress.addressType]}<br /></span> : null}
+                  {[order.shippingAddress.line1, order.shippingAddress.floor ? `Floor ${order.shippingAddress.floor}` : '', order.shippingAddress.building ?? ''].filter(Boolean).join(', ')}<br />
+                  {order.shippingAddress.city}{order.shippingAddress.postalCode ? ` ${order.shippingAddress.postalCode}` : ''}, {order.shippingAddress.country}
+                  {order.shippingAddress.directions ? <><br /><span className="adm-subdued small">Directions: {order.shippingAddress.directions}</span></> : null}
+                </p>
+                {order.deliveryInstructions ? <p className="adm-subdued small">Instructions: {order.deliveryInstructions}</p> : null}
+                {order.surpriseGift ? <p><Badge tone="attention">Surprise gift: don&apos;t share the sender&apos;s details</Badge></p> : null}
                 <p className="adm-subdued small">Ships from {locationNames[order.fulfillmentLocationId] ?? order.fulfillmentLocationId}</p>
                 {order.giftMessage ? <blockquote className="adm-gift-message"><span className="adm-subdued small">Gift message</span>{order.giftMessage}</blockquote> : null}
               </section>
 
               <section className="adm-drawer-section">
-                <h3>Customer</h3>
+                <h3>Sender</h3>
                 <p><strong>{order.customer.name}</strong><br /><a href={`mailto:${order.customer.email}`}>{order.customer.email}</a><br /><a href={`tel:${order.customer.phone}`}>{order.customer.phone}</a></p>
               </section>
 

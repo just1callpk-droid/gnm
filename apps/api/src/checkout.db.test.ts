@@ -12,6 +12,7 @@ import {
   Product,
   Promotion,
   Store,
+  TaxRule,
 } from '@gnm/db';
 import { FakePaymentProvider } from '@gnm/payments';
 import { useTestDatabase } from '../test/db.js';
@@ -243,5 +244,79 @@ describe('checkout claims are given back when an unpaid order expires', () => {
     expect((await Promotion.findOne({ orgId, code: 'TEN' }).lean())?.usageCount).toBe(0);
     expect((await GiftCard.findOne({ orgId, _id: card._id }).lean())?.balanceMinor).toBe(3_000);
     expect((await DeliverySlotBooking.findOne({ orgId, date: dubaiDate(7), slotCode: 'EVENING' }).lean())?.booked).toBe(0);
+  });
+});
+
+describe('cart quote and the fnp-style checkout details', () => {
+  async function withFeeAndTax() {
+    await PricingMarket.updateOne({ orgId, code: 'AE' }, { $set: { platformFeeMinor: 900 } });
+    await TaxRule.create({ orgId, countryCode: 'AE', rateBasisPoints: 500, active: true });
+  }
+
+  it('quotes item total, delivery, platform fee and tax before the shopper checks out', async () => {
+    await withFeeAndTax();
+    const cart = await cartWith([{ sku: 'ROSE-12', quantity: 1 }]);
+    const quote = await service.quote(orgId, actor, cart.id, cart.token, {
+      shippingAddress: { country: 'AE', city: 'Dubai' },
+      delivery: { date: dubaiDate(4), slotCode: 'EVENING' },
+    });
+    expect(quote).toMatchObject({
+      currency: 'AED',
+      subtotalMinor: 10_000,
+      discountMinor: 0,
+      deliveryMinor: 2_500,
+      platformFeeMinor: 900,
+      taxMinor: 670,
+      totalMinor: 14_070,
+    });
+  });
+
+  it('applies a valid coupon in the quote and rejects an unknown one', async () => {
+    await Promotion.create({ orgId, code: 'SAVE10', title: '10% off', kind: 'PERCENTAGE', value: 1_000, usageCount: 0, active: true });
+    await Promotion.create({ orgId: otherOrgId, code: 'OTHER', title: 'Other org', kind: 'FIXED', value: 5_000, currency: 'AED', usageCount: 0, active: true });
+    const cart = await cartWith([{ sku: 'ROSE-12', quantity: 1 }]);
+    const base = { shippingAddress: { country: 'AE', city: 'Dubai' }, delivery: { date: dubaiDate(4), slotCode: 'MORNING' } };
+    await expect(service.quote(orgId, actor, cart.id, cart.token, { ...base, promotionCode: 'save10' }))
+      .resolves.toMatchObject({ discountMinor: 1_000, promotionCode: 'SAVE10' });
+    await expect(service.quote(orgId, actor, cart.id, cart.token, { ...base, promotionCode: 'OTHER' }))
+      .rejects.toMatchObject({ code: 'INVALID_DISCOUNT_CODE' });
+  });
+
+  it('does not quote another cart without its token', async () => {
+    const cart = await cartWith([{ sku: 'ROSE-12', quantity: 1 }]);
+    await expect(service.quote(orgId, actor, cart.id, 'wrong-token', { shippingAddress: { country: 'AE', city: 'Dubai' } }))
+      .rejects.toMatchObject({ code: 'CART_NOT_FOUND' });
+    await expect(service.quote(otherOrgId, actor, cart.id, cart.token, { shippingAddress: { country: 'AE', city: 'Dubai' } }))
+      .rejects.toMatchObject({ code: 'CART_NOT_FOUND' });
+  });
+
+  it('stores the recipient, surprise flag, address details, instructions and platform fee on the order', async () => {
+    await withFeeAndTax();
+    const cart = await cartWith([{ sku: 'ROSE-12', quantity: 1 }]);
+    const result = await service.checkout(orgId, actor, cart.id, cart.token, checkoutInput({
+      recipient: { name: 'Rana Receiver', phone: '+971501112222' },
+      surpriseGift: true,
+      shippingAddress: {
+        country: 'AE', city: 'Dubai', line1: '657', building: 'Marina Heights', floor: '12', directions: 'Next to the metro',
+        addressType: 'OFFICE',
+      },
+      deliveryInstructions: 'Call before arriving',
+      delivery: { date: dubaiDate(4), slotCode: 'EVENING' },
+    }));
+    const order = await Order.findOne({ orgId, _id: result.orderId }).lean();
+    expect(order?.recipient).toEqual({ name: 'Rana Receiver', phone: '+971501112222' });
+    expect(order?.surpriseGift).toBe(true);
+    expect(order?.deliveryInstructions).toBe('Call before arriving');
+    expect(order?.shippingAddress).toMatchObject({
+      line1: '657', building: 'Marina Heights', floor: '12', directions: 'Next to the metro', addressType: 'OFFICE',
+    });
+    expect(order?.totals).toMatchObject({ platformFeeMinor: 900, deliveryMinor: 2_500, taxMinor: 670, totalMinor: 14_070 });
+    expect(result.totalMinor).toBe(14_070);
+  });
+
+  it('rejects delivery instructions longer than 50 characters', async () => {
+    const cart = await cartWith([{ sku: 'CARD', quantity: 1 }]);
+    await expect(service.checkout(orgId, actor, cart.id, cart.token, checkoutInput({ deliveryInstructions: 'x'.repeat(51) })))
+      .rejects.toThrow();
   });
 });

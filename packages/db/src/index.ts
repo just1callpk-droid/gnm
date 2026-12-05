@@ -184,11 +184,28 @@ export interface StoredOrder {
     subtotalMinor: number;
     discountMinor: number;
     deliveryMinor: number;
+    platformFeeMinor?: number;
     taxMinor: number;
     totalMinor: number;
   };
+  /** The sender, who pays and gets order updates. */
   customer: { email: string; name: string; phone: string };
-  shippingAddress: { country: string; city: string; line1: string; postalCode?: string };
+  /** Who receives the gift; absent on older orders (then the customer). */
+  recipient?: { name: string; phone: string };
+  /** Hide the sender's details from the recipient at delivery. */
+  surpriseGift?: boolean;
+  shippingAddress: {
+    country: string;
+    city: string;
+    /** Apartment / villa number (or the full address on older orders). */
+    line1: string;
+    building?: string;
+    floor?: string;
+    directions?: string;
+    addressType?: 'HOME' | 'OFFICE' | 'OTHER';
+    postalCode?: string;
+  };
+  deliveryInstructions?: string;
   delivery?: {
     /** Local delivery date, YYYY-MM-DD. */
     date: string;
@@ -857,11 +874,24 @@ const orderSchema = new mongoose.Schema(
       subtotalMinor: Number,
       discountMinor: Number,
       deliveryMinor: Number,
+      platformFeeMinor: Number,
       taxMinor: Number,
       totalMinor: Number,
     },
     customer: { email: String, name: String, phone: String },
-    shippingAddress: { country: String, city: String, line1: String, postalCode: String },
+    recipient: { type: { _id: false, name: String, phone: String }, default: undefined },
+    surpriseGift: Boolean,
+    shippingAddress: {
+      country: String,
+      city: String,
+      line1: String,
+      building: String,
+      floor: String,
+      directions: String,
+      addressType: { type: String, enum: ['HOME', 'OFFICE', 'OTHER'] },
+      postalCode: String,
+    },
+    deliveryInstructions: String,
     delivery: {
       type: {
         _id: false,
@@ -1253,6 +1283,8 @@ export interface StoredPricingMarket {
   rateUpdatedAt: Date | null;
   markupBasisPoints: number;
   roundToMinor: number;
+  /** Fixed fee added to every order in this market, in its currency's minor units. */
+  platformFeeMinor?: number;
 }
 
 const pricingMarketSchema = new mongoose.Schema(
@@ -1270,6 +1302,7 @@ const pricingMarketSchema = new mongoose.Schema(
     rateUpdatedAt: { type: Date, default: null },
     markupBasisPoints: { type: Number, default: 0 },
     roundToMinor: { type: Number, default: 1 },
+    platformFeeMinor: { type: Number, default: 0, min: 0 },
   },
   timestamps,
 );

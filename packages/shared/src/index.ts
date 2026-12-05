@@ -289,6 +289,8 @@ export const pricingMarketUpdateSchema = z.object({
   manualRate: z.string().trim().regex(/^\d{1,9}(\.\d{1,12})?$/).optional(),
   markupBasisPoints: z.number().int().min(0).max(100_000).optional(),
   roundToMinor: z.number().int().min(1).max(1_000_000).optional(),
+  /** Fixed fee on every order in the market, in minor units; 0 turns it off. */
+  platformFeeMinor: z.number().int().min(0).max(10_000_000).optional(),
 });
 export type PricingMarketUpdate = z.infer<typeof pricingMarketUpdateSchema>;
 // Extensionless: the web app's bundler does not map .js to .ts inside workspace packages.

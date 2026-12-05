@@ -20,6 +20,7 @@ describe('checkout totals', () => {
       subtotalMinor: 33350,
       discountMinor: 2500,
       deliveryMinor: 1900,
+      platformFeeMinor: 0,
       taxableMinor: 32750,
       taxMinor: 1638,
       totalMinor: 34388,
@@ -40,6 +41,35 @@ describe('checkout totals', () => {
         taxRateBasisPoints: 0,
       }),
     ).toThrow(AppError);
+  });
+});
+
+describe('platform fee', () => {
+  it('adds the platform fee to the taxable amount and the total', () => {
+    const totals = calculateCheckout({
+      currency: 'AED',
+      lines: [{ sku: 'ROSE-1', quantity: 1, unitPriceMinor: 10000 }],
+      discountMinor: 0,
+      deliveryMinor: 3900,
+      platformFeeMinor: 900,
+      taxRateBasisPoints: 500,
+    });
+    expect(totals.platformFeeMinor).toBe(900);
+    expect(totals.taxableMinor).toBe(14800);
+    expect(totals.taxMinor).toBe(740);
+    expect(totals.totalMinor).toBe(15540);
+  });
+
+  it('defaults the platform fee to zero', () => {
+    const totals = calculateCheckout({
+      currency: 'AED',
+      lines: [{ sku: 'ROSE-1', quantity: 1, unitPriceMinor: 1000 }],
+      discountMinor: 0,
+      deliveryMinor: 0,
+      taxRateBasisPoints: 0,
+    });
+    expect(totals.platformFeeMinor).toBe(0);
+    expect(totals.totalMinor).toBe(1000);
   });
 });
 
