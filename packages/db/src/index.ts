@@ -129,6 +129,8 @@ export interface StoredProduct {
   productType: string;
   vendor: string;
   tags: string[];
+  /** Listing filter values, "FACET:value" (see deriveFilterValues in @gnm/shared). */
+  filterValues?: string[];
   storeIds: string[];
   personalizationFields: unknown[];
   variants: unknown[];
@@ -701,6 +703,7 @@ const productSchema = new mongoose.Schema(
     vendor: { type: String, default: 'giftsnmoments' },
     translations: { ar: { title: String, description: String } },
     tags: [{ type: String }],
+    filterValues: [{ type: String }],
     storeIds: [{ type: String }],
     personalizationFields: [
       {
@@ -1294,6 +1297,8 @@ export interface StoredCollection {
   description: string;
   /** Product slugs in display order. */
   productSlugs: string[];
+  /** Filter sections the listing shows, in order (facet ids from @gnm/shared FACET_IDS). */
+  facets?: string[];
   translations?: { ar?: { title?: string; description?: string } };
   active: boolean;
   source: { kind: 'CAPTURED_FNP' | 'CMS'; sourcePath?: string; importedAt?: Date };
@@ -1307,6 +1312,7 @@ const collectionSchema = new mongoose.Schema(
     title: { type: String, required: true },
     description: { type: String, default: '' },
     productSlugs: [{ type: String }],
+    facets: { type: [String], default: undefined },
     translations: { ar: { title: String, description: String } },
     active: { type: Boolean, default: true },
     source: {

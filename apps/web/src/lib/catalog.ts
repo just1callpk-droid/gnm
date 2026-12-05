@@ -1,4 +1,4 @@
-import { productSlugFromPath } from '@gnm/shared';
+import { FACET_PARAMS, productSlugFromPath, type FacetGroup, type SortOption } from '@gnm/shared';
 import { apiLang, type Locale } from './i18n';
 import { formatPrice, type Market } from './market';
 
@@ -29,7 +29,26 @@ export interface StorefrontProduct {
 export interface CollectionPage {
   collection: { slug: string; path: string; title: string; description: string };
   products: StorefrontProduct[];
+  /** Products matching the filters. */
   total: number;
+  facets?: FacetGroup[];
+  sort?: SortOption;
+}
+
+/** Listing query parameters the API understands: filters (FACET_PARAMS) and sort. */
+export type ListingQuery = Record<string, string | string[] | undefined>;
+
+const LISTING_PARAMS = new Set<string>([...Object.values(FACET_PARAMS), 'sort']);
+
+/** Only the filter and sort parameters of a page's query, in a stable order. */
+export function listingParams(query: ListingQuery): URLSearchParams {
+  const params = new URLSearchParams();
+  for (const key of Object.keys(query).sort()) {
+    if (!LISTING_PARAMS.has(key)) continue;
+    const value = query[key];
+    for (const item of Array.isArray(value) ? value : value === undefined ? [] : [value]) params.append(key, item);
+  }
+  return params;
 }
 
 const apiUrl = (process.env.API_URL ?? process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api/v1').replace(/\/$/, '');
@@ -78,13 +97,21 @@ export function getProduct(market: Market, path: string, locale: Locale = 'en'):
   return apiFetch(`/storefront/products/${encodeURIComponent(productSlugFromPath(path))}?${params.toString()}`);
 }
 
-export function getCollection(market: Market, path: string, page = 1, pageSize = 48, locale: Locale = 'en'): Promise<CollectionPage> {
+export function getCollection(
+  market: Market,
+  path: string,
+  page = 1,
+  pageSize = 48,
+  locale: Locale = 'en',
+  query: ListingQuery = {},
+): Promise<CollectionPage> {
   const params = new URLSearchParams({
     path,
     market: market.code,
     limit: String(pageSize),
     offset: String((Math.max(page, 1) - 1) * pageSize),
   });
+  for (const [key, value] of listingParams(query)) params.append(key, value);
   return apiFetch(`/storefront/collections/by-path?${withLang(params, locale).toString()}`);
 }
 

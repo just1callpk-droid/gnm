@@ -7,7 +7,7 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { Collection, connectDatabase, disconnectDatabase, Product } from '@gnm/db';
-import { productInputSchema, productSlugFromPath } from '@gnm/shared';
+import { deriveFilterValues, productInputSchema, productSlugFromPath, type FacetVocabulary } from '@gnm/shared';
 
 interface CapturedProduct {
   externalId: string;
@@ -21,6 +21,7 @@ interface CapturedProduct {
   personalizationFields: unknown;
   media: Array<{ sourceUrl: string; alt: string; position: number }>;
   collections: string[];
+  category?: { l1?: string; l2?: string } | null;
   source: { sourcePath: string };
 }
 
@@ -42,6 +43,11 @@ const [products, collections] = await Promise.all([
   readFile(resolve('data/catalog-import.json'), 'utf8').then((text) => JSON.parse(text) as CapturedProduct[]),
   readFile(resolve('data/collections-import.json'), 'utf8').then((text) => JSON.parse(text) as CapturedCollection[]),
 ]);
+
+// Listing filters (pnpm facets:discover); without the file products load without filter values.
+const facets = await readFile(resolve('data/facets-import.json'), 'utf8')
+  .then((text) => JSON.parse(text) as FacetVocabulary & { collections: Record<string, string[]> })
+  .catch(() => null);
 
 // Images already copied to R2 (pnpm media:migrate) keep pointing at R2 on reload.
 const copiedMedia = await readFile(resolve('data/media-migration.json'), 'utf8')
@@ -88,6 +94,14 @@ for (const source of products) {
             return copied ? { ...item, storageKey: copied.key, originUrl: origin } : item;
           }),
           source: { kind: 'CAPTURED_FNP', externalId: source.externalId, sourcePath: source.source.sourcePath, importedAt },
+          ...(facets
+            ? {
+                filterValues: deriveFilterValues(
+                  { title: parsed.data.title, productType: parsed.data.productType, tags: parsed.data.tags, category: source.category ?? null },
+                  facets,
+                ),
+              }
+            : {}),
         },
         $setOnInsert: { orgId },
       },
@@ -114,6 +128,7 @@ const collectionOps: Parameters<typeof Collection.bulkWrite>[0] = collections.ma
           .map((id) => slugByExternalId.get(id))
           .filter((slug): slug is string => Boolean(slug)),
         source: { kind: 'CAPTURED_FNP', sourcePath: collection.path, importedAt },
+        ...(facets?.collections[collection.path] ? { facets: facets.collections[collection.path] } : {}),
       },
       $setOnInsert: { orgId, active: true },
     },
