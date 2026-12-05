@@ -106,6 +106,9 @@ const app = await buildApp({
   integrationOrgId: config.STOREFRONT_ORG_ID,
   integrationCallbackUrl: `${config.WEB_URL}/admin?integration=search-console-connected`,
   checkout: createMongoCheckoutService(paymentProviders),
+  onlinePaymentProviders: Object.values(paymentProviders)
+    .filter((provider) => !(provider instanceof DisabledPaymentProvider))
+    .map((provider) => provider.name),
   delivery: createMongoDeliveryOptionsService(),
   productIndex: createMongoProductIndexService(),
   orderIndex: createMongoOrderIndexService(),

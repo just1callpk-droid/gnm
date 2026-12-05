@@ -34,6 +34,18 @@ function fakeCheckout(calls: Array<{ method: string; orgId: string }>): Storefro
       calls.push({ method: 'removeLine', orgId });
       return emptyCart;
     },
+    async quote(orgId) {
+      calls.push({ method: 'quote', orgId });
+      return {
+        currency: 'AED',
+        subtotalMinor: 10000,
+        discountMinor: 0,
+        deliveryMinor: 0,
+        platformFeeMinor: 0,
+        taxMinor: 0,
+        totalMinor: 10000,
+      };
+    },
     async checkout(orgId) {
       calls.push({ method: 'checkout', orgId });
       return {
@@ -110,6 +122,49 @@ describe('storefront cart routes', () => {
     });
     expect(response.statusCode).toBe(400);
     expect(calls).toEqual([]);
+    await app.close();
+  });
+});
+
+describe('storefront cart quote route', () => {
+  it('quotes for the storefront domain organization and validates the body', async () => {
+    const calls: Array<{ method: string; orgId: string }> = [];
+    const app = await buildApp({
+      catalog: unusedCatalog,
+      checkout: fakeCheckout(calls),
+      resolveSession: async () => null,
+      resolveStorefront: async (host) => (host === 'shop.ae' ? { orgId: 'org_a' } : null),
+    });
+    const headers = { 'x-storefront-domain': 'shop.ae', 'x-cart-token': 'a-secure-cart-token-with-length' };
+    const ok = await app.inject({
+      method: 'POST',
+      url: '/api/v1/storefront/carts/cart_1/quote',
+      headers,
+      payload: { shippingAddress: { country: 'AE', city: 'Dubai' }, orgId: 'org_b' },
+    });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json().data.totalMinor).toBe(10000);
+    const invalid = await app.inject({ method: 'POST', url: '/api/v1/storefront/carts/cart_1/quote', headers, payload: {} });
+    expect(invalid.statusCode).toBe(400);
+    expect(calls).toEqual([{ method: 'quote', orgId: 'org_a' }]);
+    await app.close();
+  });
+});
+
+describe('storefront payment methods route', () => {
+  it('lists configured gateways that can charge the currency, then cash on delivery', async () => {
+    const app = await buildApp({
+      catalog: unusedCatalog,
+      checkout: fakeCheckout([]),
+      onlinePaymentProviders: ['safepay', 'azanpay'],
+      resolveSession: async () => null,
+      resolveStorefront: async () => ({ orgId: 'org_a' }),
+    });
+    const headers = { 'x-storefront-domain': 'shop.ae' };
+    const pkr = await app.inject({ method: 'GET', url: '/api/v1/storefront/payment-methods?currency=PKR', headers });
+    expect(pkr.json().data.methods).toEqual(['safepay', 'azanpay', 'cod']);
+    const aed = await app.inject({ method: 'GET', url: '/api/v1/storefront/payment-methods?currency=aed', headers });
+    expect(aed.json().data.methods).toEqual(['azanpay', 'cod']);
     await app.close();
   });
 });

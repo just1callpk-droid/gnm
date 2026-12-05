@@ -11,6 +11,8 @@ export interface CheckoutInput {
   lines: readonly CheckoutLineInput[];
   discountMinor: number;
   deliveryMinor: number;
+  /** Fixed per-order platform fee of the market; taxed like delivery. */
+  platformFeeMinor?: number;
   taxRateBasisPoints: number;
 }
 
@@ -25,6 +27,8 @@ export function calculateCheckout(input: CheckoutInput) {
   if (input.lines.length === 0) throw new AppError('EMPTY_CART', 400, 'Cart has no items');
   assertMinor(input.discountMinor, 'discountMinor');
   assertMinor(input.deliveryMinor, 'deliveryMinor');
+  const platformFeeMinor = input.platformFeeMinor ?? 0;
+  assertMinor(platformFeeMinor, 'platformFeeMinor');
   if (!Number.isSafeInteger(input.taxRateBasisPoints) || input.taxRateBasisPoints < 0) {
     throw new AppError('INVALID_TAX_RATE', 400, 'Tax rate must use non-negative basis points');
   }
@@ -40,13 +44,14 @@ export function calculateCheckout(input: CheckoutInput) {
   if (input.discountMinor > subtotalMinor) {
     throw new AppError('INVALID_DISCOUNT', 400, 'Discount cannot exceed merchandise subtotal');
   }
-  const taxableMinor = subtotalMinor - input.discountMinor + input.deliveryMinor;
+  const taxableMinor = subtotalMinor - input.discountMinor + input.deliveryMinor + platformFeeMinor;
   const taxMinor = Math.round((taxableMinor * input.taxRateBasisPoints) / 10_000);
   return {
     currency,
     subtotalMinor,
     discountMinor: input.discountMinor,
     deliveryMinor: input.deliveryMinor,
+    platformFeeMinor,
     taxableMinor,
     taxMinor,
     totalMinor: taxableMinor + taxMinor,

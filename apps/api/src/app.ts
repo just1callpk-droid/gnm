@@ -35,6 +35,7 @@ import {
 import {
   cartLineSchema,
   checkoutSchema,
+  quoteSchema,
   createCartSchema,
   type StorefrontCheckoutService,
 } from './checkout.js';
@@ -1068,6 +1069,14 @@ export function createMongoStorefrontCatalogService(): StorefrontCatalogService 
   };
 }
 
+const paymentMethodsQuerySchema = z.object({ currency: z.string().trim().toUpperCase().length(3) });
+/** Currencies each gateway can charge; a provider not listed here is offered for any currency. */
+const PROVIDER_CURRENCIES: Record<string, readonly string[]> = {
+  safepay: ['PKR'],
+  jazzcash: ['PKR'],
+  easypaisa: ['PKR'],
+};
+
 interface AppDependencies {
   catalog: CatalogService;
   adminAuth?: AdminAuthService;
@@ -1088,6 +1097,8 @@ interface AppDependencies {
   integrationCallbackUrl?: string;
   storefrontCatalog?: StorefrontCatalogService;
   checkout?: StorefrontCheckoutService;
+  /** Online payment providers that are configured; cash on delivery is always offered. */
+  onlinePaymentProviders?: readonly string[];
   delivery?: StorefrontDeliveryService;
   productIndex?: AdminProductIndexService;
   orderIndex?: AdminOrderIndexService;
@@ -1550,6 +1561,32 @@ export async function buildApp(dependencies: AppDependencies) {
         };
       },
     );
+
+    app.get('/api/v1/storefront/payment-methods', async (request) => {
+      const storefront = await dependencies.resolveStorefront!(storefrontHost(request));
+      if (!storefront) throw new AppError('STOREFRONT_NOT_FOUND', 404, 'Storefront not found');
+      const { currency } = paymentMethodsQuerySchema.parse(request.query);
+      const online = (dependencies.onlinePaymentProviders ?? []).filter((provider) => {
+        const currencies = PROVIDER_CURRENCIES[provider];
+        return currencies === undefined || currencies.includes(currency);
+      });
+      return { data: { methods: [...online, 'cod'] } };
+    });
+
+    app.post<{ Params: { cartId: string } }>('/api/v1/storefront/carts/:cartId/quote', async (request) => {
+      const storefront = await dependencies.resolveStorefront!(storefrontHost(request));
+      if (!storefront) throw new AppError('STOREFRONT_NOT_FOUND', 404, 'Storefront not found');
+      const input = quoteSchema.parse(request.body);
+      return {
+        data: await dependencies.checkout!.quote(
+          storefront.orgId,
+          { kind: 'storefront', id: request.params.cartId },
+          request.params.cartId,
+          cartToken(request),
+          input,
+        ),
+      };
+    });
 
     app.post<{ Params: { cartId: string } }>(
       '/api/v1/storefront/carts/:cartId/checkout',

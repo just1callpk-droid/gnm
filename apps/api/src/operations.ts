@@ -132,6 +132,9 @@ export function createMongoAdminOperationsService(): AdminOperationsService {
           ? { delivery: { date: order.delivery.date, sameDay: order.delivery.sameDay, ...(order.delivery.slotCode ? { slotCode: order.delivery.slotCode } : {}) } }
           : {}),
         ...(order.giftMessage ? { giftMessage: order.giftMessage } : {}),
+        ...(order.recipient ? { recipient: order.recipient } : {}),
+        ...(order.surpriseGift ? { surpriseGift: true } : {}),
+        ...(order.deliveryInstructions ? { deliveryInstructions: order.deliveryInstructions } : {}),
         statusHistory: order.statusHistory.map((entry) => ({
           status: entry.status,
           at: entry.at.toISOString(),

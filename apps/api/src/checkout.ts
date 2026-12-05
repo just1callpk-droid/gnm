@@ -49,33 +49,78 @@ export const cartLineSchema = z.object({
   personalization: z.record(z.string(), z.string().max(500)).default({}),
 });
 
+const countryField = z.string().trim().length(2).transform((value) => value.toUpperCase());
+const cityField = z.string().trim().min(2).max(100);
+/** Optional free text; an empty string counts as not given. */
+const optionalText = (max: number) =>
+  z.string().trim().max(max).optional().transform((value) => (value ? value : undefined));
+const deliveryField = z
+  .object({
+    /** Local delivery date, YYYY-MM-DD; defaults to the earliest available day. */
+    date: z.string().trim().max(10).optional(),
+    slotCode: z.string().trim().min(1).max(40).optional(),
+  })
+  .default({});
+const promotionCodeField = z.string().trim().max(40).optional().transform((value) => (value ? value : undefined));
+
 export const checkoutSchema = z.object({
   customer: z.object({
     email: z.string().trim().toLowerCase().pipe(z.email()),
     name: z.string().trim().min(2).max(120),
     phone: z.string().trim().min(7).max(30),
   }),
+  /** The recipient; the customer receives the gift when absent. */
+  recipient: z
+    .object({
+      name: z.string().trim().min(2).max(120),
+      phone: z.string().trim().min(7).max(30),
+    })
+    .optional(),
+  /** Keep the sender's details from the recipient at delivery. */
+  surpriseGift: z.boolean().default(false),
   shippingAddress: z.object({
-    country: z.string().trim().length(2).transform((value) => value.toUpperCase()),
-    city: z.string().trim().min(2).max(100),
-    line1: z.string().trim().min(5).max(300),
+    country: countryField,
+    city: cityField,
+    /** Apartment, floor or villa number; older clients send the whole address here. */
+    line1: z.string().trim().min(1).max(300),
+    building: optionalText(200),
+    floor: optionalText(40),
+    directions: optionalText(300),
+    addressType: z.enum(['HOME', 'OFFICE', 'OTHER']).optional(),
     postalCode: z.string().trim().max(30).optional(),
   }),
   /** Ignored: the server chooses the fulfilment location. Accepted so older storefront builds keep working. */
   locationId: z.string().optional(),
-  delivery: z
-    .object({
-      /** Local delivery date, YYYY-MM-DD; defaults to the earliest available day. */
-      date: z.string().trim().max(10).optional(),
-      slotCode: z.string().trim().min(1).max(40).optional(),
-    })
-    .default({}),
+  delivery: deliveryField,
   giftMessage: z.string().trim().max(500).optional(),
-  promotionCode: z.string().trim().max(40).optional(),
+  /** Short note for the courier, e.g. "call before arriving". */
+  deliveryInstructions: optionalText(50),
+  promotionCode: promotionCodeField,
   provider: z.enum(['cod', 'safepay', 'jazzcash', 'easypaisa', 'azanpay']),
   successUrl: z.url(),
   cancelUrl: z.url(),
 });
+
+/** Totals for the cart page before the shopper places the order. */
+export const quoteSchema = z.object({
+  shippingAddress: z.object({ country: countryField, city: cityField }),
+  delivery: deliveryField,
+  promotionCode: promotionCodeField,
+  /** Lets the quote refuse the shopper's own referral code early; checkout checks it again. */
+  customerEmail: z.string().trim().toLowerCase().pipe(z.email()).optional(),
+});
+
+export interface CartQuote {
+  currency: string;
+  subtotalMinor: number;
+  discountMinor: number;
+  deliveryMinor: number;
+  platformFeeMinor: number;
+  taxMinor: number;
+  totalMinor: number;
+  /** The applied discount or gift card code, upper-cased. */
+  promotionCode?: string;
+}
 
 export interface CartView {
   id: string;
@@ -131,6 +176,13 @@ export interface StorefrontCheckoutService {
     token: string,
     variantSku: string,
   ): Promise<CartView>;
+  quote(
+    orgId: string,
+    actor: StorefrontActor,
+    cartId: string,
+    token: string,
+    input: z.input<typeof quoteSchema>,
+  ): Promise<CartQuote>;
   checkout(
     orgId: string,
     actor: StorefrontActor,
@@ -155,7 +207,10 @@ function mapPersonalization(value: unknown): Record<string, string> {
 }
 
 /** Loads a market's pricing settings and checks the cart's currency still matches it. */
-async function marketForCart(orgId: string, cart: Pick<StoredCart, 'marketCode' | 'currency'>): Promise<MarketPricing> {
+async function marketForCart(
+  orgId: string,
+  cart: Pick<StoredCart, 'marketCode' | 'currency'>,
+): Promise<MarketPricing & { platformFeeMinor?: number }> {
   const market = await loadPricingMarket(orgId, cart.marketCode);
   if (market.currency !== cart.currency) {
     throw new AppError('CURRENCY_MISMATCH', 409, 'Cart currency does not match its market');
@@ -293,6 +348,97 @@ async function chooseFulfilmentLocation(
   return chosen;
 }
 
+interface PriceCartInput {
+  shippingAddress: { country: string; city: string };
+  delivery: { date?: string | undefined; slotCode?: string | undefined };
+  promotionCode?: string | undefined;
+  customerEmail?: string | undefined;
+  now: Date;
+  /** Checkout needs a slot when the zone has slots; a quote without one prices the base charge. */
+  requireSlot: boolean;
+}
+
+/**
+ * Prices a cart for an address, delivery choice and discount code: the single source of the totals that the
+ * cart page shows and that checkout charges. Reads only this org's data; claims nothing.
+ */
+async function priceCart(orgId: string, cart: StoredCart, view: CartView, input: PriceCartInput) {
+  const { now } = input;
+  const code = input.promotionCode?.toUpperCase();
+  const [{ policy, zone }, market, taxRule, promotion] = await Promise.all([
+    findDeliveryZone(orgId, input.shippingAddress, cart.currency),
+    marketForCart(orgId, cart),
+    TaxRule.findOne({ orgId, countryCode: input.shippingAddress.country, active: true }).lean(),
+    code ? Promotion.findOne({ orgId, code, active: true }).lean() : Promise.resolve(null),
+  ]);
+  const giftCard = code && !promotion
+    ? await GiftCard.findOne({
+        orgId,
+        codeHash: createHash('sha256').update(code).digest('hex'),
+        status: 'ACTIVE',
+      }).lean()
+    : null;
+  const referral = code && !promotion && !giftCard
+    ? await Referral.findOne({ orgId, code, active: true }).lean()
+    : null;
+  if (code && !promotion && !giftCard && !referral) {
+    throw new AppError('INVALID_DISCOUNT_CODE', 409, 'Discount or gift card code is invalid');
+  }
+  if (promotion && ((promotion.startsAt && promotion.startsAt > now) || (promotion.endsAt && promotion.endsAt < now))) {
+    throw new AppError('PROMOTION_INACTIVE', 409, 'Promotion is not active');
+  }
+  if (promotion?.usageLimit !== undefined && promotion.usageCount >= promotion.usageLimit) {
+    throw new AppError('PROMOTION_USAGE_LIMIT_REACHED', 409, 'Promotion usage limit has been reached');
+  }
+  if (giftCard && ((giftCard.expiresAt && giftCard.expiresAt <= now) || giftCard.currency !== cart.currency)) {
+    throw new AppError('GIFT_CARD_UNAVAILABLE', 409, 'Gift card is expired or uses another currency');
+  }
+  if (referral) {
+    const referrer = await Customer.findOne({ orgId, _id: referral.customerId, status: 'ACTIVE' }).select('email').lean();
+    if (!referrer || (input.customerEmail !== undefined && referrer.email === input.customerEmail)) {
+      throw new AppError('REFERRAL_UNAVAILABLE', 409, 'Referral code cannot be used for this order');
+    }
+  }
+  const discount = calculateDiscount(promotion, view.subtotalMinor, cart.currency);
+  const giftCardDiscountMinor = giftCard ? Math.min(giftCard.balanceMinor, view.subtotalMinor) : 0;
+  const referralDiscountMinor = referral
+    ? Math.min(Math.round((view.subtotalMinor * referral.rewardBasisPoints) / 10_000), view.subtotalMinor)
+    : 0;
+  const slots = input.requireSlot || input.delivery.slotCode ? zone.slots ?? [] : [];
+  const delivery = scheduleDelivery({
+    now,
+    timezoneOffsetMinutes: policy.timezoneOffsetMinutes,
+    cutoffLocalHour: zone.cutoffLocalHour,
+    maxAdvanceDays: policy.maxAdvanceDays ?? 30,
+    baseChargeMinor: zone.baseChargeMinor,
+    sameDaySurchargeMinor: zone.sameDaySurchargeMinor,
+    ...(zone.freeDeliveryAboveMinor != null ? { freeDeliveryAboveMinor: zone.freeDeliveryAboveMinor } : {}),
+    subtotalMinor: view.subtotalMinor,
+    currency: cart.currency,
+    slots,
+    ...(input.delivery.date ? { requestedDate: input.delivery.date } : {}),
+    ...(input.delivery.slotCode ? { slotCode: input.delivery.slotCode } : {}),
+  });
+  const slotCapacity = delivery.slot?.capacity;
+  if (slotCapacity === 0) throw new AppError('DELIVERY_SLOT_FULL', 409, 'That delivery time slot is fully booked');
+  const orderDelivery: NonNullable<StoredOrder['delivery']> = {
+    date: delivery.date,
+    sameDay: delivery.sameDay,
+    policyId: policy._id.toString(),
+    zoneName: zone.name,
+    ...(delivery.slot ? { slotCode: delivery.slot.code } : {}),
+  };
+  const totals = calculateCheckout({
+    currency: cart.currency,
+    lines: view.lines.map((line) => ({ sku: line.variantSku, quantity: line.quantity, unitPriceMinor: line.unitPriceMinor })),
+    discountMinor: discount.discountMinor + giftCardDiscountMinor + referralDiscountMinor,
+    deliveryMinor: discount.freeDelivery ? 0 : delivery.chargeMinor,
+    platformFeeMinor: market.platformFeeMinor ?? 0,
+    taxRateBasisPoints: taxRule?.rateBasisPoints ?? 0,
+  });
+  return { totals, promotion, giftCard, giftCardDiscountMinor, referral, delivery, orderDelivery, slotCapacity, code };
+}
+
 function isDuplicateKeyError(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && (error as { code: unknown }).code === 11000;
 }
@@ -349,6 +495,25 @@ export function createMongoCheckoutService(
       return hydrateCart(orgId, cart);
     },
 
+    async quote(orgId, _actor, cartId, token, input) {
+      const parsed = quoteSchema.parse(input);
+      const cart = await authenticatedCart(orgId, cartId, token);
+      if (cart.status !== 'ACTIVE') throw new AppError('CART_NOT_ACTIVE', 409, 'Cart is not active');
+      const view = await hydrateCart(orgId, cart);
+      if (view.lines.length === 0) throw new AppError('EMPTY_CART', 400, 'Cart has no items');
+      const { totals, code } = await priceCart(orgId, cart, view, { ...parsed, now: new Date(), requireSlot: false });
+      return {
+        currency: totals.currency,
+        subtotalMinor: totals.subtotalMinor,
+        discountMinor: totals.discountMinor,
+        deliveryMinor: totals.deliveryMinor,
+        platformFeeMinor: totals.platformFeeMinor,
+        taxMinor: totals.taxMinor,
+        totalMinor: totals.totalMinor,
+        ...(code ? { promotionCode: code } : {}),
+      };
+    },
+
     async checkout(orgId, _actor, cartId, token, input) {
       const parsed = checkoutSchema.parse(input);
       const cart = await authenticatedCart(orgId, cartId, token);
@@ -356,86 +521,16 @@ export function createMongoCheckoutService(
       const view = await hydrateCart(orgId, cart);
       if (view.lines.length === 0) throw new AppError('EMPTY_CART', 400, 'Cart has no items');
 
-      const { policy, zone } = await findDeliveryZone(orgId, parsed.shippingAddress, cart.currency);
-
       const now = new Date();
-      const promotion = parsed.promotionCode
-        ? await Promotion.findOne({ orgId, code: parsed.promotionCode.toUpperCase(), active: true }).lean()
-        : null;
-      const giftCard = parsed.promotionCode && !promotion
-        ? await GiftCard.findOne({
-            orgId,
-            codeHash: createHash('sha256').update(parsed.promotionCode.toUpperCase()).digest('hex'),
-            status: 'ACTIVE',
-          }).lean()
-        : null;
-      const referral = parsed.promotionCode && !promotion && !giftCard
-        ? await Referral.findOne({ orgId, code: parsed.promotionCode.toUpperCase(), active: true }).lean()
-        : null;
-      if (parsed.promotionCode && !promotion && !giftCard && !referral) {
-        throw new AppError('INVALID_DISCOUNT_CODE', 409, 'Discount or gift card code is invalid');
-      }
-      if (promotion && ((promotion.startsAt && promotion.startsAt > now) || (promotion.endsAt && promotion.endsAt < now))) {
-        throw new AppError('PROMOTION_INACTIVE', 409, 'Promotion is not active');
-      }
-      if (promotion?.usageLimit !== undefined && promotion.usageCount >= promotion.usageLimit) {
-        throw new AppError('PROMOTION_USAGE_LIMIT_REACHED', 409, 'Promotion usage limit has been reached');
-      }
-      if (giftCard && ((giftCard.expiresAt && giftCard.expiresAt <= now) || giftCard.currency !== cart.currency)) {
-        throw new AppError('GIFT_CARD_UNAVAILABLE', 409, 'Gift card is expired or uses another currency');
-      }
-      if (referral) {
-        const referrer = await Customer.findOne({ orgId, _id: referral.customerId, status: 'ACTIVE' }).select('email').lean();
-        if (!referrer || referrer.email === parsed.customer.email) {
-          throw new AppError('REFERRAL_UNAVAILABLE', 409, 'Referral code cannot be used for this order');
-        }
-      }
-      const discount = calculateDiscount(promotion, view.subtotalMinor, cart.currency);
-      const giftCardDiscountMinor = giftCard ? Math.min(giftCard.balanceMinor, view.subtotalMinor) : 0;
-      const referralDiscountMinor = referral
-        ? Math.min(Math.round((view.subtotalMinor * referral.rewardBasisPoints) / 10_000), view.subtotalMinor)
-        : 0;
-      const delivery = scheduleDelivery({
+      const priced = await priceCart(orgId, cart, view, {
+        shippingAddress: parsed.shippingAddress,
+        delivery: parsed.delivery,
+        promotionCode: parsed.promotionCode,
+        customerEmail: parsed.customer.email,
         now,
-        timezoneOffsetMinutes: policy.timezoneOffsetMinutes,
-        cutoffLocalHour: zone.cutoffLocalHour,
-        maxAdvanceDays: policy.maxAdvanceDays ?? 30,
-        baseChargeMinor: zone.baseChargeMinor,
-        sameDaySurchargeMinor: zone.sameDaySurchargeMinor,
-        ...(zone.freeDeliveryAboveMinor != null
-          ? { freeDeliveryAboveMinor: zone.freeDeliveryAboveMinor }
-          : {}),
-        subtotalMinor: view.subtotalMinor,
-        currency: cart.currency,
-        slots: zone.slots ?? [],
-        ...(parsed.delivery.date ? { requestedDate: parsed.delivery.date } : {}),
-        ...(parsed.delivery.slotCode ? { slotCode: parsed.delivery.slotCode } : {}),
+        requireSlot: true,
       });
-      const slotCapacity = delivery.slot?.capacity;
-      if (slotCapacity === 0) throw new AppError('DELIVERY_SLOT_FULL', 409, 'That delivery time slot is fully booked');
-      const orderDelivery: NonNullable<StoredOrder['delivery']> = {
-        date: delivery.date,
-        sameDay: delivery.sameDay,
-        policyId: policy._id.toString(),
-        zoneName: zone.name,
-        ...(delivery.slot ? { slotCode: delivery.slot.code } : {}),
-      };
-      const taxRule = await TaxRule.findOne({
-        orgId,
-        countryCode: parsed.shippingAddress.country,
-        active: true,
-      }).lean();
-      const totals = calculateCheckout({
-        currency: cart.currency,
-        lines: view.lines.map((line) => ({
-          sku: line.variantSku,
-          quantity: line.quantity,
-          unitPriceMinor: line.unitPriceMinor,
-        })),
-        discountMinor: discount.discountMinor + giftCardDiscountMinor + referralDiscountMinor,
-        deliveryMinor: discount.freeDelivery ? 0 : delivery.chargeMinor,
-        taxRateBasisPoints: taxRule?.rateBasisPoints ?? 0,
-      });
+      const { totals, promotion, giftCard, giftCardDiscountMinor, referral, delivery, orderDelivery, slotCapacity } = priced;
 
       const existing = await Order.findOne({ orgId, cartId }).lean();
       if (existing) {
@@ -572,20 +667,28 @@ export function createMongoCheckoutService(
             subtotalMinor: totals.subtotalMinor,
             discountMinor: totals.discountMinor,
             deliveryMinor: totals.deliveryMinor,
+            platformFeeMinor: totals.platformFeeMinor,
             taxMinor: totals.taxMinor,
             totalMinor: totals.totalMinor,
           },
           customer: parsed.customer,
+          ...(parsed.recipient ? { recipient: parsed.recipient } : {}),
+          surpriseGift: parsed.surpriseGift,
           shippingAddress: {
             country: parsed.shippingAddress.country,
             city: parsed.shippingAddress.city,
             line1: parsed.shippingAddress.line1,
+            ...(parsed.shippingAddress.building ? { building: parsed.shippingAddress.building } : {}),
+            ...(parsed.shippingAddress.floor ? { floor: parsed.shippingAddress.floor } : {}),
+            ...(parsed.shippingAddress.directions ? { directions: parsed.shippingAddress.directions } : {}),
+            ...(parsed.shippingAddress.addressType ? { addressType: parsed.shippingAddress.addressType } : {}),
             ...(parsed.shippingAddress.postalCode
               ? { postalCode: parsed.shippingAddress.postalCode }
               : {}),
           },
           delivery: orderDelivery,
           ...(parsed.giftMessage ? { giftMessage: parsed.giftMessage } : {}),
+          ...(parsed.deliveryInstructions ? { deliveryInstructions: parsed.deliveryInstructions } : {}),
           ...(promotion || giftCardDiscountMinor > 0 || referral
             ? {
                 discounts: {
