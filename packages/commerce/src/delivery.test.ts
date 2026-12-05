@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { scheduleDelivery, type ScheduleDeliveryInput } from './delivery.js';
+import { listDeliveryOptions, scheduleDelivery, type ScheduleDeliveryInput } from './delivery.js';
 
 // 2026-12-04 09:30 in Dubai (UTC+4) is 05:30 UTC.
 const morning = new Date('2026-12-04T05:30:00.000Z');
@@ -93,5 +93,65 @@ describe('scheduleDelivery', () => {
 
   it('ignores a slot code when the zone has no slots', () => {
     expect(scheduleDelivery({ ...base, slotCode: 'EVENING' })).not.toHaveProperty('slot');
+  });
+});
+
+describe('listDeliveryOptions', () => {
+  const optionsBase = base;
+
+  it('lists days from today before the cutoff, priced like scheduleDelivery', () => {
+    const days = listDeliveryOptions({ ...optionsBase, days: 3 });
+    expect(days.map((day) => [day.date, day.sameDay, day.available, day.chargeMinor])).toEqual([
+      ['2026-12-04', true, true, 3500],
+      ['2026-12-05', false, true, 2000],
+      ['2026-12-06', false, true, 2000],
+    ]);
+  });
+
+  it('starts tomorrow after the cutoff and stops at the advance window', () => {
+    const days = listDeliveryOptions({ ...optionsBase, now: evening, maxAdvanceDays: 2, days: 10 });
+    expect(days.map((day) => day.date)).toEqual(['2026-12-05', '2026-12-06']);
+  });
+
+  it('marks started same-day slots and full slots unavailable and reports remaining capacity', () => {
+    const days = listDeliveryOptions({
+      ...optionsBase,
+      slots,
+      days: 2,
+      bookedBySlot: { '2026-12-05:EVENING': 10, '2026-12-04:EVENING': 4 },
+    });
+    expect(days[0]).toMatchObject({
+      date: '2026-12-04',
+      available: true,
+      slots: [
+        { code: 'MORNING', available: false, chargeMinor: 3500 },
+        { code: 'EVENING', available: true, remaining: 6, chargeMinor: 4000 },
+      ],
+    });
+    expect(days[1]).toMatchObject({
+      date: '2026-12-05',
+      available: true,
+      slots: [
+        { code: 'MORNING', available: true, chargeMinor: 2000 },
+        { code: 'EVENING', available: false, remaining: 0 },
+      ],
+    });
+    expect(days[0]!.slots[0]).not.toHaveProperty('remaining');
+  });
+
+  it('marks a day unavailable when every slot is gone', () => {
+    const onlyEvening = [slots[1]!];
+    const [today] = listDeliveryOptions({
+      ...optionsBase,
+      slots: onlyEvening,
+      days: 1,
+      bookedBySlot: { '2026-12-04:EVENING': 10 },
+    });
+    expect(today).toMatchObject({ date: '2026-12-04', available: false });
+  });
+
+  it('waives charges above the free-delivery threshold', () => {
+    const [today] = listDeliveryOptions({ ...optionsBase, slots, days: 1, freeDeliveryAboveMinor: 5_000 });
+    expect(today!.slots.every((slot) => slot.chargeMinor === 0)).toBe(true);
   });
 });

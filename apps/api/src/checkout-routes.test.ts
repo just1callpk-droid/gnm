@@ -5,6 +5,7 @@ import type {
   StorefrontCheckoutService,
 } from './checkout.js';
 import { buildApp, type CatalogService } from './app.js';
+import type { StorefrontDeliveryService } from './delivery-options.js';
 
 const emptyCart: CartView = {
   id: 'cart_1',
@@ -109,6 +110,53 @@ describe('storefront cart routes', () => {
     });
     expect(response.statusCode).toBe(400);
     expect(calls).toEqual([]);
+    await app.close();
+  });
+});
+
+describe('storefront delivery options route', () => {
+  function fakeDelivery(calls: Array<{ orgId: string; input: unknown }>): StorefrontDeliveryService {
+    return {
+      async options(orgId, input) {
+        calls.push({ orgId, input });
+        return { currency: 'AED', zoneName: 'UAE cities', days: [] };
+      },
+    };
+  }
+
+  it('takes the organization from the storefront domain and validates the query', async () => {
+    const calls: Array<{ orgId: string; input: unknown }> = [];
+    const app = await buildApp({
+      catalog: unusedCatalog,
+      delivery: fakeDelivery(calls),
+      resolveSession: async () => null,
+      resolveStorefront: async (host) => (host === 'shop.ae' ? { orgId: 'org_a' } : null),
+    });
+    const ok = await app.inject({
+      method: 'GET',
+      url: '/api/v1/storefront/delivery/options?country=AE&city=Dubai&currency=AED&subtotalMinor=12000&orgId=org_b',
+      headers: { 'x-storefront-domain': 'shop.ae' },
+    });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json().data).toEqual({ currency: 'AED', zoneName: 'UAE cities', days: [] });
+    expect(calls).toEqual([
+      { orgId: 'org_a', input: { country: 'AE', city: 'Dubai', currency: 'AED', subtotalMinor: 12_000, days: 14 } },
+    ]);
+
+    const invalid = await app.inject({
+      method: 'GET',
+      url: '/api/v1/storefront/delivery/options?country=AE&currency=AED&days=500',
+      headers: { 'x-storefront-domain': 'shop.ae' },
+    });
+    expect(invalid.statusCode).toBe(400);
+
+    const unknown = await app.inject({
+      method: 'GET',
+      url: '/api/v1/storefront/delivery/options?country=AE&city=Dubai&currency=AED',
+      headers: { 'x-storefront-domain': 'other.example' },
+    });
+    expect(unknown.statusCode).toBe(404);
+    expect(calls).toHaveLength(1);
     await app.close();
   });
 });

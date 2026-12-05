@@ -5,9 +5,22 @@ import {
   InventoryLocation,
   Store,
   TaxRule,
+  type StoredDeliveryPolicy,
 } from '@gnm/db';
+import { isValidObjectId } from 'mongoose';
 import { AppError, requirePermission, type Actor } from '@gnm/shared';
-import type { AdminMarketService } from './app.js';
+import type { AdminMarketService, DeliveryPolicyCreateInput } from './app.js';
+
+type ZoneInput = DeliveryPolicyCreateInput['zones'][number];
+
+/** Drops absent optional fields so stored zones match the model under exactOptionalPropertyTypes. */
+function storedZones(zones: readonly ZoneInput[]): StoredDeliveryPolicy['zones'] {
+  return zones.map(({ freeDeliveryAboveMinor, slots, ...zone }) => ({
+    ...zone,
+    ...(freeDeliveryAboveMinor !== undefined ? { freeDeliveryAboveMinor } : {}),
+    slots: slots.map(({ capacity, ...slot }) => ({ ...slot, ...(capacity !== undefined ? { capacity } : {}) })),
+  }));
+}
 
 function scopedStoreFilter(actor: Actor): Record<string, unknown> {
   if (actor.scope.all) return {};
@@ -108,9 +121,25 @@ export function createMongoAdminMarketService(): AdminMarketService {
       const country = await Geography.findOne({ orgId, kind: 'COUNTRY', code: input.countryCode, active: true }).lean();
       if (!country) throw new AppError('INVALID_COUNTRY', 400, 'Country is not configured');
       assertCountryCityScope(actor, country._id.toString());
-      const policy = await DeliveryPolicy.create({ orgId, ...input, active: true });
+      const policy = await DeliveryPolicy.create({ orgId, ...input, zones: storedZones(input.zones), active: true });
       await audit(orgId, actor, 'delivery.policy.created', 'delivery_policy', policy._id.toString());
       return { id: policy._id.toString() };
+    },
+
+    async updateDeliveryPolicy(orgId, actor, id, input) {
+      requirePermission(actor, 'delivery.manage');
+      if (!isValidObjectId(id)) throw new AppError('NOT_FOUND', 404, 'Delivery policy not found');
+      const policy = await DeliveryPolicy.findOne({ orgId, _id: id }).select('countryCode').lean();
+      if (!policy) throw new AppError('NOT_FOUND', 404, 'Delivery policy not found');
+      const country = await Geography.findOne({ orgId, kind: 'COUNTRY', code: policy.countryCode }).select('_id').lean();
+      if (!country) throw new AppError('INVALID_COUNTRY', 400, 'Country is not configured');
+      assertCountryCityScope(actor, country._id.toString());
+      const { zones, ...rest } = input;
+      const set: Record<string, unknown> = Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== undefined));
+      if (zones) set.zones = storedZones(zones);
+      await DeliveryPolicy.updateOne({ orgId, _id: id }, { $set: set }, { runValidators: true });
+      await audit(orgId, actor, 'delivery.policy.updated', 'delivery_policy', id);
+      return { id };
     },
 
     async upsertTaxRule(orgId, actor, input) {

@@ -1,12 +1,14 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { calculateCheckout, priceVariantForMarket, quoteDelivery, type MarketPricing } from '@gnm/commerce';
+import { calculateCheckout, priceVariantForMarket, scheduleDelivery, type MarketPricing } from '@gnm/commerce';
 import {
   Cart,
   Customer,
-  DeliveryPolicy,
+  DeliverySlotBooking,
+  Geography,
   GiftCard,
   InventoryLevel,
+  InventoryLocation,
   loadPricingMarket,
   Order,
   Product,
@@ -15,6 +17,7 @@ import {
   TaxRule,
   runTransaction,
   type StoredCart,
+  type StoredOrder,
 } from '@gnm/db';
 import type { CheckoutSession, PaymentProvider, PaymentProviderName } from '@gnm/payments';
 import {
@@ -23,6 +26,11 @@ import {
   productVariantSchema,
   type ProductVariant,
 } from '@gnm/shared';
+import { findDeliveryZone, sameCity } from './delivery-options.js';
+import { DEFAULT_PAYMENT_WINDOW_MS } from './order-lifecycle.js';
+
+/** Fulfilment location recorded on orders with no stock-tracked lines when no online location exists. */
+export const UNASSIGNED_LOCATION = 'UNASSIGNED';
 
 export interface StorefrontActor {
   kind: 'storefront';
@@ -53,7 +61,16 @@ export const checkoutSchema = z.object({
     line1: z.string().trim().min(5).max(300),
     postalCode: z.string().trim().max(30).optional(),
   }),
-  locationId: z.string().min(1),
+  /** Ignored: the server chooses the fulfilment location. Accepted so older storefront builds keep working. */
+  locationId: z.string().optional(),
+  delivery: z
+    .object({
+      /** Local delivery date, YYYY-MM-DD; defaults to the earliest available day. */
+      date: z.string().trim().max(10).optional(),
+      slotCode: z.string().trim().min(1).max(40).optional(),
+    })
+    .default({}),
+  giftMessage: z.string().trim().max(500).optional(),
   promotionCode: z.string().trim().max(40).optional(),
   provider: z.enum(['cod', 'safepay', 'jazzcash', 'easypaisa', 'azanpay']),
   successUrl: z.url(),
@@ -119,7 +136,7 @@ export interface StorefrontCheckoutService {
     actor: StorefrontActor,
     cartId: string,
     token: string,
-    input: z.infer<typeof checkoutSchema>,
+    input: z.input<typeof checkoutSchema>,
   ): Promise<CheckoutResult>;
 }
 
@@ -229,6 +246,54 @@ function variantForSku(variants: unknown[], sku: string): ProductVariant {
   return variant;
 }
 
+/**
+ * Chooses where an order ships from: an active online-fulfilment location in the delivery country,
+ * the shopper's city first, that has stock for every tracked line. The browser never picks it.
+ */
+async function chooseFulfilmentLocation(
+  orgId: string,
+  address: { country: string; city: string },
+  trackedLines: ReadonlyArray<{ variantSku: string; quantity: number }>,
+): Promise<string> {
+  const country = await Geography.findOne({ orgId, kind: 'COUNTRY', code: address.country, active: true }).select('_id').lean();
+  const countryId = country?._id.toString();
+  const [locations, cities] = countryId
+    ? await Promise.all([
+        InventoryLocation.find({ orgId, countryId, fulfilsOnlineOrders: true, active: true }).sort({ _id: 1 }).select('_id cityId').lean(),
+        Geography.find({ orgId, kind: 'CITY', parentId: countryId, active: true }).select('_id code name').lean(),
+      ])
+    : [[], []];
+  const shopperCityIds = new Set(
+    cities.filter((city) => sameCity(city.code, address.city) || sameCity(city.name, address.city)).map((city) => city._id.toString()),
+  );
+  const ordered = [
+    ...locations.filter((location) => shopperCityIds.has(location.cityId)),
+    ...locations.filter((location) => !shopperCityIds.has(location.cityId)),
+  ].map((location) => location._id.toString());
+
+  if (trackedLines.length === 0) return ordered[0] ?? UNASSIGNED_LOCATION;
+  if (ordered.length === 0) throw new AppError('INSUFFICIENT_STOCK', 409, 'These items cannot be delivered to this address');
+
+  const levels = await InventoryLevel.find({
+    orgId,
+    locationId: { $in: ordered },
+    variantSku: { $in: trackedLines.map((line) => line.variantSku) },
+  })
+    .select('locationId variantSku onHand reserved')
+    .lean();
+  const available = new Map(levels.map((level) => [`${level.locationId}:${level.variantSku}`, level.onHand - level.reserved]));
+  const chosen = ordered.find((locationId) =>
+    trackedLines.every((line) => (available.get(`${locationId}:${line.variantSku}`) ?? 0) >= line.quantity),
+  );
+  // The reservation inside the order transaction re-checks atomically; this only picks the location.
+  if (!chosen) throw new AppError('INSUFFICIENT_STOCK', 409, 'An item in your bag is out of stock for this address');
+  return chosen;
+}
+
+function isDuplicateKeyError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && (error as { code: unknown }).code === 11000;
+}
+
 export function createMongoCheckoutService(
   providers: Partial<Record<PaymentProviderName, PaymentProvider>>,
 ): StorefrontCheckoutService {
@@ -288,15 +353,7 @@ export function createMongoCheckoutService(
       const view = await hydrateCart(orgId, cart);
       if (view.lines.length === 0) throw new AppError('EMPTY_CART', 400, 'Cart has no items');
 
-      const policy = await DeliveryPolicy.findOne({
-        orgId,
-        countryCode: parsed.shippingAddress.country,
-        currency: cart.currency,
-        active: true,
-      }).lean();
-      if (!policy) throw new AppError('DELIVERY_UNAVAILABLE', 409, 'Delivery is unavailable for this country');
-      const zone = policy.zones.find((candidate) => candidate.cityCodes.includes(parsed.shippingAddress.city));
-      if (!zone) throw new AppError('DELIVERY_UNAVAILABLE', 409, 'Delivery is unavailable for this city');
+      const { policy, zone } = await findDeliveryZone(orgId, parsed.shippingAddress, cart.currency);
 
       const now = new Date();
       const promotion = parsed.promotionCode
@@ -335,19 +392,31 @@ export function createMongoCheckoutService(
       const referralDiscountMinor = referral
         ? Math.min(Math.round((view.subtotalMinor * referral.rewardBasisPoints) / 10_000), view.subtotalMinor)
         : 0;
-      const delivery = quoteDelivery({
+      const delivery = scheduleDelivery({
         now,
         timezoneOffsetMinutes: policy.timezoneOffsetMinutes,
         cutoffLocalHour: zone.cutoffLocalHour,
-        capacityRemaining: 1,
+        maxAdvanceDays: policy.maxAdvanceDays ?? 30,
         baseChargeMinor: zone.baseChargeMinor,
         sameDaySurchargeMinor: zone.sameDaySurchargeMinor,
-        ...(zone.freeDeliveryAboveMinor !== undefined
+        ...(zone.freeDeliveryAboveMinor != null
           ? { freeDeliveryAboveMinor: zone.freeDeliveryAboveMinor }
           : {}),
         subtotalMinor: view.subtotalMinor,
         currency: cart.currency,
+        slots: zone.slots ?? [],
+        ...(parsed.delivery.date ? { requestedDate: parsed.delivery.date } : {}),
+        ...(parsed.delivery.slotCode ? { slotCode: parsed.delivery.slotCode } : {}),
       });
+      const slotCapacity = delivery.slot?.capacity;
+      if (slotCapacity === 0) throw new AppError('DELIVERY_SLOT_FULL', 409, 'That delivery time slot is fully booked');
+      const orderDelivery: NonNullable<StoredOrder['delivery']> = {
+        date: delivery.date,
+        sameDay: delivery.sameDay,
+        policyId: policy._id.toString(),
+        zoneName: zone.name,
+        ...(delivery.slot ? { slotCode: delivery.slot.code } : {}),
+      };
       const taxRule = await TaxRule.findOne({
         orgId,
         countryCode: parsed.shippingAddress.country,
@@ -376,6 +445,17 @@ export function createMongoCheckoutService(
           ...(existing.payment.checkoutUrl ? { checkoutUrl: existing.payment.checkoutUrl } : {}),
         };
       }
+
+      const trackedLines: Array<{ variantSku: string; quantity: number }> = [];
+      for (const line of view.lines) {
+        const product = await Product.findOne({ orgId, _id: line.productId }).select('variants').lean();
+        if (!product) throw new AppError('PRODUCT_UNAVAILABLE', 409, 'Product is unavailable');
+        if (variantForSku(product.variants, line.variantSku).inventoryTracked) {
+          trackedLines.push({ variantSku: line.variantSku, quantity: line.quantity });
+        }
+      }
+      const locationId = await chooseFulfilmentLocation(orgId, parsed.shippingAddress, trackedLines);
+      const trackedSkus = new Set(trackedLines.map((line) => line.variantSku));
 
       let paymentSession: CheckoutSession | null = null;
       if (parsed.provider !== 'cod') {
@@ -433,22 +513,38 @@ export function createMongoCheckoutService(
           );
           if (claimedReferral.modifiedCount !== 1) throw new AppError('REFERRAL_UNAVAILABLE', 409, 'Referral code is no longer active');
         }
-        for (const line of view.lines) {
-          const product = await Product.findOne({ orgId, _id: line.productId }).session(session).lean();
-          if (!product) throw new AppError('PRODUCT_UNAVAILABLE', 409, 'Product is unavailable');
-          const variant = variantForSku(product.variants, line.variantSku);
-          if (!variant.inventoryTracked) continue;
+        if (delivery.slot && slotCapacity !== undefined) {
+          try {
+            await DeliverySlotBooking.findOneAndUpdate(
+              {
+                orgId,
+                policyId: orderDelivery.policyId,
+                zoneName: orderDelivery.zoneName,
+                date: orderDelivery.date,
+                slotCode: delivery.slot.code,
+                booked: { $lt: slotCapacity },
+              },
+              { $inc: { booked: 1 } },
+              { upsert: true, new: true, session },
+            );
+          } catch (error) {
+            // A full slot doesn't match the filter, so the upsert collides with the existing booking row.
+            if (isDuplicateKeyError(error)) throw new AppError('DELIVERY_SLOT_FULL', 409, 'That delivery time slot is fully booked');
+            throw error;
+          }
+        }
+        for (const line of trackedLines) {
           const reserved = await InventoryLevel.findOneAndUpdate(
             {
               orgId,
               variantSku: line.variantSku,
-              locationId: parsed.locationId,
+              locationId,
               $expr: { $gte: [{ $subtract: ['$onHand', '$reserved'] }, line.quantity] },
             },
             { $inc: { reserved: line.quantity } },
             { new: true, session },
           );
-          if (!reserved) throw new AppError('INSUFFICIENT_STOCK', 409, `${line.title} is out of stock`);
+          if (!reserved) throw new AppError('INSUFFICIENT_STOCK', 409, 'An item in your bag is out of stock for this address');
         }
 
         const number = `GNM-${now.toISOString().slice(0, 10).replaceAll('-', '')}-${randomUUID().slice(0, 8).toUpperCase()}`;
@@ -456,7 +552,7 @@ export function createMongoCheckoutService(
           orgId,
           number,
           cartId,
-          fulfillmentLocationId: parsed.locationId,
+          fulfillmentLocationId: locationId,
           status: parsed.provider === 'cod' ? 'CONFIRMED' : 'PENDING_PAYMENT',
           currency: cart.currency,
           lines: view.lines.map((line) => ({
@@ -467,6 +563,7 @@ export function createMongoCheckoutService(
             unitPriceMinor: line.unitPriceMinor,
             totalMinor: line.totalMinor,
             personalization: line.personalization,
+            inventoryReserved: trackedSkus.has(line.variantSku),
           })),
           totals: {
             subtotalMinor: totals.subtotalMinor,
@@ -484,9 +581,23 @@ export function createMongoCheckoutService(
               ? { postalCode: parsed.shippingAddress.postalCode }
               : {}),
           },
+          delivery: orderDelivery,
+          ...(parsed.giftMessage ? { giftMessage: parsed.giftMessage } : {}),
+          ...(promotion || giftCardDiscountMinor > 0 || referral
+            ? {
+                discounts: {
+                  ...(promotion ? { promotionId: promotion._id.toString() } : {}),
+                  ...(giftCard && giftCardDiscountMinor > 0
+                    ? { giftCardId: giftCard._id.toString(), giftCardMinor: giftCardDiscountMinor }
+                    : {}),
+                  ...(referral ? { referralId: referral._id.toString() } : {}),
+                },
+              }
+            : {}),
           payment: {
             provider: parsed.provider,
             status: parsed.provider === 'cod' ? 'COD_PENDING' : 'SESSION_CREATED',
+            ...(parsed.provider === 'cod' ? {} : { expiresAt: new Date(now.getTime() + DEFAULT_PAYMENT_WINDOW_MS) }),
             ...(paymentSession
               ? {
                   externalId: paymentSession.externalId,

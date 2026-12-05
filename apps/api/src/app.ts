@@ -29,6 +29,7 @@ import {
   createCartSchema,
   type StorefrontCheckoutService,
 } from './checkout.js';
+import { deliveryOptionsQuerySchema, type StorefrontDeliveryService } from './delivery-options.js';
 import type {
   PaymentProviderName,
   WebhookRequest,
@@ -386,7 +387,8 @@ export interface AdminMarketService {
   createGeography(orgId: string, actor: Actor, input: { kind: 'MARKET' | 'COUNTRY' | 'CITY'; parentId?: string; code: string; name: string; locale: string; currency: string; timezoneOffsetMinutes: number }): Promise<{ id: string }>;
   createStore(orgId: string, actor: Actor, input: { countryId: string; cityId: string; name: string; slug: string; timezone: string; currency: string }): Promise<{ id: string }>;
   createLocation(orgId: string, actor: Actor, input: { storeId: string; countryId: string; cityId: string; name: string; code: string; fulfilsOnlineOrders: boolean }): Promise<{ id: string }>;
-  createDeliveryPolicy(orgId: string, actor: Actor, input: { name: string; countryCode: string; currency: string; timezoneOffsetMinutes: number; zones: Array<{ name: string; cityCodes: string[]; baseChargeMinor: number; sameDaySurchargeMinor: number; cutoffLocalHour: number; freeDeliveryAboveMinor?: number }> }): Promise<{ id: string }>;
+  createDeliveryPolicy(orgId: string, actor: Actor, input: DeliveryPolicyCreateInput): Promise<{ id: string }>;
+  updateDeliveryPolicy(orgId: string, actor: Actor, id: string, input: DeliveryPolicyUpdateInput): Promise<{ id: string }>;
   upsertTaxRule(orgId: string, actor: Actor, input: { countryCode: string; rateBasisPoints: number; active: boolean }): Promise<{ id: string }>;
 }
 
@@ -639,15 +641,40 @@ const locationCreateSchema = z.object({
   fulfilsOnlineOrders: z.boolean().default(true),
 });
 
-const deliveryPolicyCreateSchema = z.object({
+const deliverySlotSchema = z.object({
+  code: z.string().trim().min(1).max(40).transform((value) => value.toUpperCase()),
+  label: z.string().trim().min(1).max(80),
+  startHour: z.number().int().min(0).max(23),
+  endHour: z.number().int().min(1).max(24),
+  surchargeMinor: z.number().int().min(0).default(0),
+  /** Orders per date; omit for unlimited. */
+  capacity: z.number().int().min(0).optional(),
+}).refine((slot) => slot.endHour > slot.startHour, 'Slot must end after it starts');
+
+const deliveryZoneSchema = z.object({
+  name: z.string().trim().min(2).max(120), cityCodes: z.array(z.string().trim().min(1)).min(1),
+  baseChargeMinor: z.number().int().min(0), sameDaySurchargeMinor: z.number().int().min(0),
+  cutoffLocalHour: z.number().int().min(0).max(23), freeDeliveryAboveMinor: z.number().int().min(0).optional(),
+  slots: z.array(deliverySlotSchema).max(24).default([])
+    .refine((slots) => new Set(slots.map((slot) => slot.code)).size === slots.length, 'Slot codes must be unique'),
+});
+
+export const deliveryPolicyCreateSchema = z.object({
   name: z.string().trim().min(2).max(120), countryCode: z.string().trim().length(2).transform((value) => value.toUpperCase()),
   currency: currencyCodeSchema, timezoneOffsetMinutes: z.number().int().min(-720).max(840),
-  zones: z.array(z.object({
-    name: z.string().trim().min(2).max(120), cityCodes: z.array(z.string().trim().min(1)).min(1),
-    baseChargeMinor: z.number().int().min(0), sameDaySurchargeMinor: z.number().int().min(0),
-    cutoffLocalHour: z.number().int().min(0).max(23), freeDeliveryAboveMinor: z.number().int().min(0).optional(),
-  })).min(1),
+  maxAdvanceDays: z.number().int().min(0).max(365).default(30),
+  zones: z.array(deliveryZoneSchema).min(1)
+    .refine((zones) => new Set(zones.map((zone) => zone.name)).size === zones.length, 'Zone names must be unique'),
 });
+export type DeliveryPolicyCreateInput = z.infer<typeof deliveryPolicyCreateSchema>;
+
+/** Country and currency are fixed after creation; slot bookings are keyed by policy and zone name. */
+export const deliveryPolicyUpdateSchema = deliveryPolicyCreateSchema
+  .pick({ name: true, timezoneOffsetMinutes: true, maxAdvanceDays: true, zones: true })
+  .extend({ maxAdvanceDays: z.number().int().min(0).max(365), active: z.boolean() })
+  .partial()
+  .refine((input) => Object.keys(input).length > 0, 'Nothing to update');
+export type DeliveryPolicyUpdateInput = z.infer<typeof deliveryPolicyUpdateSchema>;
 
 const taxRuleUpsertSchema = z.object({
   countryCode: z.string().trim().length(2).transform((value) => value.toUpperCase()),
@@ -966,6 +993,7 @@ interface AppDependencies {
   integrationCallbackUrl?: string;
   storefrontCatalog?: StorefrontCatalogService;
   checkout?: StorefrontCheckoutService;
+  delivery?: StorefrontDeliveryService;
   payments?: PaymentOperationsService;
   paymentWebhookOrgId?: string;
   resolveStorefront?: (host: string) => Promise<{ orgId: string } | null>;
@@ -1355,6 +1383,15 @@ export async function buildApp(dependencies: AppDependencies) {
     });
   }
 
+  if (dependencies.delivery && dependencies.resolveStorefront) {
+    app.get('/api/v1/storefront/delivery/options', async (request) => {
+      const storefront = await dependencies.resolveStorefront!(storefrontHost(request));
+      if (!storefront) throw new AppError('STOREFRONT_NOT_FOUND', 404, 'Storefront not found');
+      const query = deliveryOptionsQuerySchema.parse(request.query);
+      return { data: await dependencies.delivery!.options(storefront.orgId, query) };
+    });
+  }
+
   if (dependencies.checkout && dependencies.resolveStorefront) {
     app.post('/api/v1/storefront/carts', async (request, reply) => {
       const storefront = await dependencies.resolveStorefront!(storefrontHost(request));
@@ -1721,15 +1758,12 @@ export async function buildApp(dependencies: AppDependencies) {
       routes.post('/admin/markets/delivery-policies', async (request, reply) => {
         const { orgId, actor } = request.session; requirePermission(actor, 'delivery.manage');
         const parsed = deliveryPolicyCreateSchema.parse(request.body);
-        return reply.status(201).send({ data: await dependencies.markets!.createDeliveryPolicy(orgId, actor, {
-          name: parsed.name, countryCode: parsed.countryCode, currency: parsed.currency,
-          timezoneOffsetMinutes: parsed.timezoneOffsetMinutes,
-          zones: parsed.zones.map((zone) => ({
-            name: zone.name, cityCodes: zone.cityCodes, baseChargeMinor: zone.baseChargeMinor,
-            sameDaySurchargeMinor: zone.sameDaySurchargeMinor, cutoffLocalHour: zone.cutoffLocalHour,
-            ...(zone.freeDeliveryAboveMinor !== undefined ? { freeDeliveryAboveMinor: zone.freeDeliveryAboveMinor } : {}),
-          })),
-        }) });
+        return reply.status(201).send({ data: await dependencies.markets!.createDeliveryPolicy(orgId, actor, parsed) });
+      });
+      routes.patch<{ Params: { id: string } }>('/admin/markets/delivery-policies/:id', async (request) => {
+        const { orgId, actor } = request.session; requirePermission(actor, 'delivery.manage');
+        const parsed = deliveryPolicyUpdateSchema.parse(request.body);
+        return { data: await dependencies.markets!.updateDeliveryPolicy(orgId, actor, request.params.id, parsed) };
       });
       routes.put('/admin/markets/tax-rules', async (request) => {
         const { orgId, actor } = request.session; requirePermission(actor, 'markets.manage');

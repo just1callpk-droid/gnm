@@ -19,6 +19,8 @@ import {
 import { readConfig } from './config.js';
 import { createMongoAdminPricingService } from './pricing.js';
 import { createMongoCheckoutService } from './checkout.js';
+import { createMongoDeliveryOptionsService } from './delivery-options.js';
+import { startPaymentExpirySweep } from './payment-expiry.js';
 import { createMongoAdminOperationsService } from './operations.js';
 import { createMongoCustomerAuthService } from './customer-auth.js';
 import { createMongoPaymentOperationsService } from './payments.js';
@@ -102,6 +104,7 @@ const app = await buildApp({
   integrationOrgId: config.STOREFRONT_ORG_ID,
   integrationCallbackUrl: `${config.WEB_URL}/admin?integration=search-console-connected`,
   checkout: createMongoCheckoutService(paymentProviders),
+  delivery: createMongoDeliveryOptionsService(),
   storefrontCatalog: createMongoStorefrontCatalogService(),
   resolveStorefront: async (host) => {
     const normalizedHost = host.split(':')[0]?.toLowerCase();
@@ -114,9 +117,11 @@ const app = await buildApp({
 });
 
 await app.listen({ port: config.PORT, host: config.HOST });
+const stopPaymentExpiry = startPaymentExpirySweep(config.STOREFRONT_ORG_ID, app.log);
 
 async function shutdown(signal: string): Promise<void> {
   app.log.info({ signal }, 'Shutting down');
+  stopPaymentExpiry();
   await app.close();
   process.exit(0);
 }

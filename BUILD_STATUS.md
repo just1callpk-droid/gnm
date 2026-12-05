@@ -1,6 +1,6 @@
 # Build Status
 
-Updated: 2026-12-03
+Updated: 2026-12-04
 
 ## Milestone status
 
@@ -50,6 +50,12 @@ Updated: 2026-12-03
 - CMS pages, redirects, sitemap, robots and sanitized localized page rendering
 - Per-client authentication rate limits and browser/API security headers
 - Local MongoDB/Redis compose stack and deployment runbook
+- Server-chosen fulfilment location (shopper's city first, then any in-country location with stock)
+- Delivery date and time-slot scheduling at checkout with per-date slot capacity, gift messages, and a
+  public `GET /api/v1/storefront/delivery/options` endpoint for the date/slot picker
+- Delivery slots, slot capacity and advance-booking window editable in admin
+  (`PATCH /admin/markets/delivery-policies/:id`)
+- Unpaid online orders expire after 30 minutes and give back stock, discounts and the delivery slot
 
 ## Catalog discovery result
 

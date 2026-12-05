@@ -98,17 +98,97 @@ export function scheduleDelivery(input: ScheduleDeliveryInput): ScheduledDeliver
     assertMinor(slot.surchargeMinor, 'surchargeMinor');
   }
 
-  const free =
-    input.freeDeliveryAboveMinor !== undefined && input.subtotalMinor >= input.freeDeliveryAboveMinor;
-  const chargeMinor = free
-    ? 0
-    : input.baseChargeMinor + (sameDay ? input.sameDaySurchargeMinor : 0) + (slot?.surchargeMinor ?? 0);
-
   return {
     date: formatEpochDay(day),
     sameDay,
     ...(slot ? { slot } : {}),
-    chargeMinor,
+    chargeMinor: deliveryCharge(input, sameDay, slot),
     currency,
   };
+}
+
+function deliveryCharge(
+  input: Pick<ScheduleDeliveryInput, 'freeDeliveryAboveMinor' | 'subtotalMinor' | 'baseChargeMinor' | 'sameDaySurchargeMinor'>,
+  sameDay: boolean,
+  slot: DeliverySlotRule | undefined,
+): number {
+  const free =
+    input.freeDeliveryAboveMinor !== undefined && input.subtotalMinor >= input.freeDeliveryAboveMinor;
+  if (free) return 0;
+  return input.baseChargeMinor + (sameDay ? input.sameDaySurchargeMinor : 0) + (slot?.surchargeMinor ?? 0);
+}
+
+export interface DeliveryOptionsInput extends Omit<ScheduleDeliveryInput, 'requestedDate' | 'slotCode'> {
+  /** How many days to list, from the earliest deliverable day; capped by `maxAdvanceDays`. */
+  days: number;
+  /** Orders already booked per `${date}:${slotCode}`. */
+  bookedBySlot?: Readonly<Record<string, number>>;
+}
+
+export interface DeliverySlotOption {
+  code: string;
+  label: string;
+  startHour: number;
+  endHour: number;
+  chargeMinor: number;
+  available: boolean;
+  /** Only for slots with a capacity. */
+  remaining?: number;
+}
+
+export interface DeliveryDayOption {
+  date: string;
+  sameDay: boolean;
+  available: boolean;
+  /** Charge for the day when the zone has no slots; with slots, each slot carries its own charge. */
+  chargeMinor: number;
+  slots: DeliverySlotOption[];
+}
+
+/**
+ * Lists the dates (and slots) a shopper can choose, with charges and remaining slot capacity, using the
+ * same rules as `scheduleDelivery`.
+ */
+export function listDeliveryOptions(input: DeliveryOptionsInput): DeliveryDayOption[] {
+  currencyCodeSchema.parse(input.currency);
+  assertMinor(input.baseChargeMinor, 'baseChargeMinor');
+  assertMinor(input.sameDaySurchargeMinor, 'sameDaySurchargeMinor');
+  assertMinor(input.subtotalMinor, 'subtotalMinor');
+
+  const local = new Date(input.now.getTime() + input.timezoneOffsetMinutes * 60_000);
+  const localHour = local.getUTCHours();
+  const today = Math.floor(local.getTime() / DAY_MS);
+  const first = localHour < input.cutoffLocalHour ? today : today + 1;
+  const last = Math.min(first + Math.max(0, input.days) - 1, today + Math.max(0, input.maxAdvanceDays));
+
+  const result: DeliveryDayOption[] = [];
+  for (let day = first; day <= last; day += 1) {
+    const date = formatEpochDay(day);
+    const sameDay = day === today;
+    const slots = input.slots.map((slot): DeliverySlotOption => {
+      assertMinor(slot.surchargeMinor, 'surchargeMinor');
+      const remaining =
+        slot.capacity === undefined
+          ? undefined
+          : Math.max(0, slot.capacity - (input.bookedBySlot?.[`${date}:${slot.code}`] ?? 0));
+      const started = sameDay && slot.startHour <= localHour;
+      return {
+        code: slot.code,
+        label: slot.label,
+        startHour: slot.startHour,
+        endHour: slot.endHour,
+        chargeMinor: deliveryCharge(input, sameDay, slot),
+        available: !started && remaining !== 0,
+        ...(remaining !== undefined ? { remaining } : {}),
+      };
+    });
+    result.push({
+      date,
+      sameDay,
+      available: slots.length === 0 || slots.some((slot) => slot.available),
+      chargeMinor: deliveryCharge(input, sameDay, undefined),
+      slots,
+    });
+  }
+  return result;
 }

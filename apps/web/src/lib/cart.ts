@@ -131,6 +131,9 @@ export async function checkoutCart(input: {
   shippingAddress: { country: string; city: string; line1: string; postalCode?: string };
   provider: 'cod' | 'safepay' | 'jazzcash' | 'easypaisa' | 'azanpay';
   promotionCode?: string;
+  /** Local delivery date (YYYY-MM-DD) and slot from `loadDeliveryOptions`; required when the zone has slots. */
+  delivery?: { date?: string; slotCode?: string };
+  giftMessage?: string;
 }): Promise<{
   orderId: string;
   orderNumber: string;
@@ -155,7 +158,6 @@ export async function checkoutCart(input: {
       method: 'POST',
       body: JSON.stringify({
         ...input,
-        locationId: 'online-default',
         successUrl: `${origin}/order-confirmed`,
         cancelUrl: `${origin}/checkout?payment=cancelled`,
       }),
@@ -164,4 +166,36 @@ export async function checkoutCart(input: {
   );
   window.localStorage.removeItem(identityKey);
   return result;
+}
+
+export interface DeliverySlotOption {
+  code: string;
+  label: string;
+  startHour: number;
+  endHour: number;
+  chargeMinor: number;
+  available: boolean;
+  remaining?: number;
+}
+
+export interface DeliveryDayOption {
+  date: string;
+  sameDay: boolean;
+  available: boolean;
+  chargeMinor: number;
+  slots: DeliverySlotOption[];
+}
+
+/** Dates and time slots the shopper can choose for a city, priced for the given subtotal. */
+export async function loadDeliveryOptions(input: {
+  country: string;
+  city: string;
+  currency: string;
+  subtotalMinor?: number;
+  days?: number;
+}): Promise<{ currency: string; zoneName: string; days: DeliveryDayOption[] }> {
+  const params = new URLSearchParams({ country: input.country, city: input.city, currency: input.currency });
+  if (input.subtotalMinor !== undefined) params.set('subtotalMinor', String(input.subtotalMinor));
+  if (input.days !== undefined) params.set('days', String(input.days));
+  return request(`/storefront/delivery/options?${params.toString()}`);
 }
