@@ -25,32 +25,58 @@ export function MegaMenu({ rootId }: { rootId: string }) {
       element.classList.toggle('visible', visible);
     };
     let timer: number | undefined;
+    let current = -1;
     const open = (index: number) => {
       window.clearTimeout(timer);
+      current = index;
       setVisible(shell, true);
       setVisible(overlay, true);
       panels.forEach((panel, panelIndex) => setVisible(panel, panelIndex === index));
     };
     const close = () => {
       timer = window.setTimeout(() => {
+        current = -1;
         setVisible(shell, false);
         setVisible(overlay, false);
         panels.forEach((panel) => setVisible(panel, false));
       }, 120);
     };
     const listeners: Array<() => void> = [];
+    // Touch screens have no hover: the first tap opens the item's panel, a second tap follows the link.
+    let lastPointer = 'mouse';
+    const notePointer = (event: PointerEvent) => {
+      lastPointer = event.pointerType;
+    };
     items.forEach((item, index) => {
       if (index >= panels.length) return;
-      const enter = () => open(index);
+      const enter = () => {
+        if (lastPointer !== 'touch') open(index);
+      };
+      const tap = (event: MouseEvent) => {
+        if (lastPointer !== 'touch' || current === index) return;
+        event.preventDefault();
+        open(index);
+      };
+      item.addEventListener('pointerdown', notePointer);
       item.addEventListener('mouseenter', enter);
       item.addEventListener('focus', enter);
       item.addEventListener('mouseleave', close);
+      item.addEventListener('click', tap);
       listeners.push(() => {
+        item.removeEventListener('pointerdown', notePointer);
         item.removeEventListener('mouseenter', enter);
         item.removeEventListener('focus', enter);
         item.removeEventListener('mouseleave', close);
+        item.removeEventListener('click', tap);
       });
     });
+    const outside = (event: PointerEvent) => {
+      if (current < 0 || !(event.target instanceof Node)) return;
+      if (shell.contains(event.target) || items.some((item) => item.contains(event.target as Node))) return;
+      close();
+    };
+    document.addEventListener('pointerdown', outside);
+    listeners.push(() => document.removeEventListener('pointerdown', outside));
     const keep = () => window.clearTimeout(timer);
     shell.addEventListener('mouseenter', keep);
     shell.addEventListener('mouseleave', close);

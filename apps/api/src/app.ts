@@ -7,7 +7,16 @@ import { Collection, loadPricingMarket, Product, type StoredProduct } from '@gnm
 import type { AdminPricingService } from './pricing.js';
 import {
   AppError,
+  buildFacets,
   currencyCodeSchema,
+  DEFAULT_FACETS,
+  isFacetId,
+  parseFacetQuery,
+  parseSort,
+  type FacetGroup,
+  type FacetId,
+  type FacetSelection,
+  type SortOption,
   marketCodeSchema,
   productInputSchema,
   productVariantSchema,
@@ -737,14 +746,28 @@ export interface StorefrontCatalogService {
     marketCode: string,
     page: { limit: number; offset: number },
     locale?: StorefrontLocale,
+    listing?: StorefrontListingQuery,
   ): Promise<StorefrontCollectionPage | null>;
+}
+
+/** Shopper's filters and sort on a listing page. */
+export interface StorefrontListingQuery {
+  selection: FacetSelection;
+  sort: SortOption;
 }
 
 export interface StorefrontCollectionPage {
   collection: { slug: string; path: string; title: string; description: string };
   products: CatalogProduct[];
+  /** Products matching the filters. */
   total: number;
+  /** Filter sidebar, with counts for this collection. */
+  facets?: FacetGroup[];
+  sort?: SortOption;
 }
+
+/** Upper bound of products a listing loads to filter in memory. */
+const LISTING_MAX_PRODUCTS = 2_000;
 
 /** Storefront collection paths: lowercase URL segments, e.g. "/flowers/for-bride". */
 const collectionPathSchema = z.string().max(200).regex(/^(?:\/[a-z0-9]+(?:-[a-z0-9]+)*)+$/);
@@ -909,11 +932,62 @@ function toStorefrontProduct(
   };
 }
 
+const SEARCH_POOL = 300;
+const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Product search: every word must appear in the title, tags or description; products whose title
+ * holds the words rank first. Country copies of the same product ("bahrain--red-roses") are shown once.
+ */
+async function searchProducts(
+  orgId: string,
+  input: { limit: number; marketCode: string; query: string; locale?: StorefrontLocale },
+  productType: RegExp | null,
+): Promise<CatalogProduct[]> {
+  const words = input.query.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8);
+  // "flowers" also finds "flower": match each word without a plural "s".
+  const patterns = words.map((word) => new RegExp(escapeRegExp(word.length > 3 ? word.replace(/s$/, '') : word), 'i'));
+  const [market, documents] = await Promise.all([
+    loadPricingMarket(orgId, input.marketCode),
+    Product.find({
+      orgId,
+      status: 'ACTIVE',
+      ...(productType ? { productType } : {}),
+      $and: patterns.map((pattern) => ({
+        $or: [{ title: pattern }, { 'translations.ar.title': pattern }, { tags: pattern }, { description: pattern }],
+      })),
+    })
+      .sort({ title: 1 })
+      .limit(SEARCH_POOL)
+      .lean(),
+  ]);
+  const phrase = input.query.toLowerCase().trim();
+  const score = (document: (typeof documents)[number]) => {
+    const title = `${document.title} ${document.translations?.ar?.title ?? ''}`.toLowerCase();
+    if (title.includes(phrase)) return 3;
+    if (patterns.every((pattern) => pattern.test(title))) return 2;
+    if (patterns.some((pattern) => pattern.test(title))) return 1;
+    return 0;
+  };
+  const ranked = documents
+    .map((document) => ({ document, score: score(document), copy: document.slug.includes('--') ? 1 : 0 }))
+    .sort((left, right) => right.score - left.score || left.copy - right.copy);
+  const seen = new Set<string>();
+  const out: CatalogProduct[] = [];
+  for (const { document } of ranked) {
+    const key = document.title.trim().toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(toStorefrontProduct(document, market, input.locale));
+    if (out.length >= input.limit) break;
+  }
+  return out;
+}
+
 export function createMongoStorefrontCatalogService(): StorefrontCatalogService {
   return {
     async list(orgId, input) {
       const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const query = input.query ? new RegExp(escape(input.query), 'i') : null;
       const productType = input.productType ? new RegExp(`^${escape(input.productType)}$`, 'i') : null;
       if (input.slugs) {
         const [market, documents] = await Promise.all([
@@ -926,13 +1000,13 @@ export function createMongoStorefrontCatalogService(): StorefrontCatalogService 
           .filter((document): document is NonNullable<typeof document> => Boolean(document))
           .map((document) => toStorefrontProduct(document, market, input.locale));
       }
+      if (input.query) return searchProducts(orgId, { ...input, query: input.query }, productType);
       const [market, documents] = await Promise.all([
         loadPricingMarket(orgId, input.marketCode),
         Product.find({
           orgId,
           status: 'ACTIVE',
           ...(productType ? { productType } : {}),
-          ...(query ? { $or: [{ title: query }, { 'translations.ar.title': query }, { description: query }, { tags: query }] } : {}),
         })
           .sort({ title: 1 })
           .limit(input.limit)
@@ -947,17 +1021,37 @@ export function createMongoStorefrontCatalogService(): StorefrontCatalogService 
       ]);
       return document ? toStorefrontProduct(document, market, locale) : null;
     },
-    async getCollection(orgId, path, marketCode, page, locale) {
+    async getCollection(orgId, path, marketCode, page, locale, listing = { selection: { values: {} }, sort: 'relevance' }) {
       const [market, collection] = await Promise.all([
         loadPricingMarket(orgId, marketCode),
         Collection.findOne({ orgId, path, active: true }).lean(),
       ]);
       if (!collection) return null;
-      const slugs = collection.productSlugs.slice(page.offset, page.offset + page.limit);
-      const documents = slugs.length
-        ? await Product.find({ orgId, slug: { $in: slugs }, status: 'ACTIVE' }).lean()
-        : [];
+      // Collections are small (the captured ones hold up to 40 products), so the whole listing is
+      // loaded, filtered and sorted here; the sidebar counts need every product anyway.
+      const slugs = collection.productSlugs.slice(0, LISTING_MAX_PRODUCTS);
+      const documents = slugs.length ? await Product.find({ orgId, slug: { $in: slugs }, status: 'ACTIVE' }).lean() : [];
       const bySlug = new Map(documents.map((document) => [document.slug, document]));
+      const listed = slugs
+        .map((slug) => bySlug.get(slug))
+        .filter((document): document is NonNullable<typeof document> => Boolean(document))
+        .map((document) => ({ document, product: toStorefrontProduct(document, market, locale) }));
+      const facetIds = (collection.facets?.filter(isFacetId) ?? []) as FacetId[];
+      const { groups, matches } = buildFacets(
+        listed.map(({ document, product }) => ({
+          filterValues: document.filterValues ?? [],
+          priceMinor: product.variants[0]?.price.amountMinor ?? 0,
+        })),
+        facetIds.length > 0 ? facetIds : DEFAULT_FACETS,
+        listing.selection,
+      );
+      const matching = listed.filter((_, index) => matches[index]);
+      const price = (entry: (typeof listed)[number]) => entry.product.variants[0]?.price.amountMinor ?? 0;
+      const created = (entry: (typeof listed)[number]) =>
+        (entry.document as { createdAt?: Date }).createdAt?.getTime() ?? 0;
+      if (listing.sort === 'price_low') matching.sort((left, right) => price(left) - price(right));
+      else if (listing.sort === 'price_high') matching.sort((left, right) => price(right) - price(left));
+      else if (listing.sort === 'newest') matching.sort((left, right) => created(right) - created(left));
       return {
         collection: {
           slug: collection.slug,
@@ -965,11 +1059,10 @@ export function createMongoStorefrontCatalogService(): StorefrontCatalogService 
           title: (locale && collection.translations?.[locale]?.title) || collection.title,
           description: (locale && collection.translations?.[locale]?.description) || collection.description,
         },
-        products: slugs
-          .map((slug) => bySlug.get(slug))
-          .filter((document): document is NonNullable<typeof document> => Boolean(document))
-          .map((document) => toStorefrontProduct(document, market, locale)),
-        total: collection.productSlugs.length,
+        products: matching.slice(page.offset, page.offset + page.limit).map(({ product }) => product),
+        total: matching.length,
+        facets: groups,
+        sort: listing.sort,
       };
     },
   };
@@ -1200,13 +1293,14 @@ export async function buildApp(dependencies: AppDependencies) {
     app.get('/api/v1/storefront/collections/by-path', async (request) => {
       const storefront = await dependencies.resolveStorefront!(storefrontHost(request));
       if (!storefront) throw new AppError('STOREFRONT_NOT_FOUND', 404, 'Storefront not found');
-      const query = request.query as { path?: string; market?: string; limit?: string; offset?: string; lang?: string };
+      const query = request.query as { path?: string; market?: string; limit?: string; offset?: string; lang?: string; sort?: string } & Record<string, string | string[] | undefined>;
       const path = collectionPathSchema.parse(query.path);
+      const listing: StorefrontListingQuery = { selection: parseFacetQuery(query), sort: parseSort(query.sort) };
       const locale = storefrontLocale(query.lang);
       const marketCode = storefrontMarket(query.market);
       const limit = Math.min(Math.max(Number.parseInt(query.limit ?? '48', 10) || 48, 1), 100);
       const offset = Math.min(Math.max(Number.parseInt(query.offset ?? '0', 10) || 0, 0), 10_000);
-      const page = await dependencies.storefrontCatalog!.getCollection(storefront.orgId, path, marketCode, { limit, offset }, locale);
+      const page = await dependencies.storefrontCatalog!.getCollection(storefront.orgId, path, marketCode, { limit, offset }, locale, listing);
       if (!page) throw new AppError('NOT_FOUND', 404, 'Collection not found');
       return { data: page };
     });

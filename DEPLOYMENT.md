@@ -56,6 +56,9 @@ URLs expire after 15 minutes, use tenant-prefixed object keys, and are generated
 2. Review `data/catalog-import-report.json`.
 3. Set `MONGODB_URI` and `STOREFRONT_ORG_ID` for the staging tenant.
 4. Run `pnpm catalog:load` once against staging.
+4a. Listing filters: `pnpm facets:discover` reads the captured filters into `data/facets-import.json`;
+    `pnpm catalog:filters --commit` sets each product's filter values and each listing's filter
+    sections without touching anything else (run it without `--commit` first for a dry run).
 5. Validate products, media, prices, personalization fields, and categories before production.
 
 The importer is idempotent by `{ orgId, slug }` and updates captured products instead of creating

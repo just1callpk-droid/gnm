@@ -291,3 +291,5 @@ export const pricingMarketUpdateSchema = z.object({
   roundToMinor: z.number().int().min(1).max(1_000_000).optional(),
 });
 export type PricingMarketUpdate = z.infer<typeof pricingMarketUpdateSchema>;
+// Extensionless: the web app's bundler does not map .js to .ts inside workspace packages.
+export * from './filters';

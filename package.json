@@ -15,6 +15,8 @@
     "admin:bootstrap": "node --env-file=.env --import tsx apps/api/scripts/bootstrap-admin.ts",
     "catalog:import": "node scripts/discover-captured-products.mjs --write",
     "catalog:load": "node --env-file=.env --import tsx apps/api/scripts/load-captured-catalog.ts --commit",
+    "facets:discover": "node scripts/discover-captured-facets.mjs --write",
+    "catalog:filters": "node --env-file=.env --import tsx apps/api/scripts/load-captured-filters.ts",
     "media:migrate": "node --env-file=.env --import tsx apps/api/scripts/migrate-media-to-r2.ts --commit",
     "content:discover": "node scripts/discover-captured-content.mjs",
     "content:load": "node --env-file=.env --import tsx apps/api/scripts/load-captured-content.ts --commit",

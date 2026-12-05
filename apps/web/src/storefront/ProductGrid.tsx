@@ -13,11 +13,13 @@ export function ProductGrid({ products, locale = 'en' }: { products: StorefrontP
   );
 }
 
-export function Pagination({ basePath, page, pages, query = {}, locale = 'en' }: { basePath: string; page: number; pages: number; query?: Record<string, string>; locale?: Locale }) {
+export function Pagination({ basePath, page, pages, query = {}, locale = 'en' }: { basePath: string; page: number; pages: number; query?: Record<string, string> | Array<[string, string]>; locale?: Locale }) {
   const text = t(locale);
   if (pages <= 1) return null;
   const href = (target: number) => {
-    const params = new URLSearchParams({ ...query, ...(target > 1 ? { page: String(target) } : {}) });
+    const params = new URLSearchParams(query);
+    params.delete('page');
+    if (target > 1) params.set('page', String(target));
     const search = params.toString();
     return search ? `${basePath}?${search}` : basePath;
   };

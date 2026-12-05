@@ -108,6 +108,38 @@ describe('storefront market pricing routes', () => {
     await app.close();
   });
 
+  it('passes listing filters and sort to the catalog, dropping unknown values', async () => {
+    const listings: unknown[] = [];
+    const app = await buildApp({
+      catalog: unusedCatalog,
+      storefrontCatalog: {
+        async list() { return []; },
+        async getBySlug() { return null; },
+        async getCollection(_orgId, _path, _market, _page, _locale, listing) { listings.push(listing); return null; },
+      },
+      resolveSession: async () => null,
+      resolveStorefront: async (host) => (host === 'shop.pk' ? { orgId: 'org_a' } : null),
+    });
+    await app.inject({
+      method: 'GET',
+      url: '/api/v1/storefront/collections/by-path?path=%2Fcakes&occasion=Birthday&occasion=Anniversary&category=Cakes%2FRed%20Velvet%20Cake&price=49-300&sort=price_low&evil=1',
+      headers: { 'x-storefront-domain': 'shop.pk' },
+    });
+    await app.inject({
+      method: 'GET',
+      url: '/api/v1/storefront/collections/by-path?path=%2Fcakes&sort=bogus&price=x',
+      headers: { 'x-storefront-domain': 'shop.pk' },
+    });
+    expect(listings).toEqual([
+      {
+        selection: { values: { OCCASION: ['Birthday', 'Anniversary'], category_hierarchy: ['Cakes/Red Velvet Cake'] }, price: { min: 49, max: 300 } },
+        sort: 'price_low',
+      },
+      { selection: { values: {} }, sort: 'relevance' },
+    ]);
+    await app.close();
+  });
+
   it('fetches an explicit product list by slug, normalised and bounded', async () => {
     const calls: Array<{ method: string; orgId: string; marketCode: string }> = [];
     const app = await appWith(calls);

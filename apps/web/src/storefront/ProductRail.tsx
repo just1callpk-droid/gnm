@@ -25,7 +25,7 @@ export function ProductRail({ title, background, tabs, viewAllLabel = 'View All'
               {title}
             </h2>
             {tab.viewAll ? (
-              <Link href={tab.viewAll} className="flex items-center gap-2 py-1 text-[16px] leading-6 font-medium text-slate-900 whitespace-nowrap">
+              <Link href={tab.viewAll} className="flex items-center gap-2 min-h-11 px-1 -mx-1 text-[16px] leading-6 font-medium text-slate-900 whitespace-nowrap touch-manipulation">
                 {viewAllLabel} <span aria-hidden="true" className="rtl:rotate-180">›</span>
               </Link>
             ) : null}
