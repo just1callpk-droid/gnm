@@ -24,10 +24,23 @@ export function MegaMenu({ rootId }: { rootId: string }) {
       element.classList.toggle('opacity-100', visible);
       element.classList.toggle('visible', visible);
     };
+    // The panels sit at top: var(--header-height). FNP's script set it; we measure our own header,
+    // which grows when the nav wraps, so the panel always starts just below the nav row.
+    const placeBelowHeader = () => {
+      const bottom = Math.max(0, Math.round(root.getBoundingClientRect().bottom));
+      root.style.setProperty('--header-height', `${bottom}px`);
+      shell.style.maxHeight = `${Math.max(200, window.innerHeight - bottom)}px`;
+      shell.style.overflowY = 'auto';
+    };
+    placeBelowHeader();
+    const resize = new ResizeObserver(placeBelowHeader);
+    resize.observe(root);
+    window.addEventListener('resize', placeBelowHeader);
     let timer: number | undefined;
     let current = -1;
     const open = (index: number) => {
       window.clearTimeout(timer);
+      placeBelowHeader();
       current = index;
       setVisible(shell, true);
       setVisible(overlay, true);
@@ -85,6 +98,8 @@ export function MegaMenu({ rootId }: { rootId: string }) {
     };
     document.addEventListener('keydown', escape);
     return () => {
+      resize.disconnect();
+      window.removeEventListener('resize', placeBelowHeader);
       listeners.forEach((remove) => remove());
       shell.removeEventListener('mouseenter', keep);
       shell.removeEventListener('mouseleave', close);
