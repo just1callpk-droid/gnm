@@ -1,9 +1,17 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { addToCart } from '../lib/cart';
+import { addToCart, loadCart } from '../lib/cart';
 import { t, type Locale } from '../lib/i18n';
+import { formatPrice } from '../lib/market';
+
+interface PanelVariant {
+  sku: string;
+  title: string;
+  price: { amountMinor: number; currency: string };
+  compareAt?: { amountMinor: number; currency: string };
+}
 
 interface PersonalizationField {
   key: string;
@@ -13,10 +21,10 @@ interface PersonalizationField {
   options: string[];
 }
 
-export function ProductPurchasePanel({ productId, variantSku, currency, fields, locale = 'en' }: {
+export function ProductPurchasePanel({ productId, variants, fields, locale = 'en', rating }: {
+  rating?: { rating: number; count: number } | undefined;
   productId: string;
-  variantSku: string;
-  currency: string;
+  variants: PanelVariant[];
   fields: PersonalizationField[];
   locale?: Locale;
 }) {
@@ -25,6 +33,31 @@ export function ProductPurchasePanel({ productId, variantSku, currency, fields, 
   const [values, setValues] = useState<Record<string, string>>({});
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
+  const [selected, setSelected] = useState(0);
+  const [quantity, setQuantity] = useState(1);
+  const [favourite, setFavourite] = useState(false);
+  useEffect(() => {
+    try {
+      setFavourite((JSON.parse(localStorage.getItem('gnm-favourites') ?? '[]') as string[]).includes(productId));
+    } catch {
+      setFavourite(false);
+    }
+  }, [productId]);
+  function toggleFavourite() {
+    try {
+      const list = new Set(JSON.parse(localStorage.getItem('gnm-favourites') ?? '[]') as string[]);
+      if (list.has(productId)) list.delete(productId);
+      else list.add(productId);
+      localStorage.setItem('gnm-favourites', JSON.stringify([...list]));
+      setFavourite(list.has(productId));
+    } catch {
+      setFavourite((current) => !current);
+    }
+  }
+  const variant = variants[selected] ?? variants[0];
+  if (!variant) return null;
+  const { sku: variantSku } = variant;
+  const { currency } = variant.price;
 
   async function submit(destination: 'cart' | 'checkout') {
     const missing = fields.find((field) => field.required && !values[field.key]?.trim());
@@ -32,12 +65,13 @@ export function ProductPurchasePanel({ productId, variantSku, currency, fields, 
     setBusy(true);
     setMessage('');
     try {
-      await addToCart({ productId, variantSku, currency, quantity: 1, personalization: values });
-      if (destination === 'checkout') router.push('/checkout');
-      else {
-        setMessage(text.added);
-        window.dispatchEvent(new Event('gnm-cart-changed'));
-      }
+      // The API replaces a line with the same SKU, so add to what is already in the bag.
+      const existing = await loadCart().catch(() => null);
+      const inBag = existing?.currency === currency ? existing.lines.find((line) => line.variantSku === variantSku)?.quantity ?? 0 : 0;
+      await addToCart({ productId, variantSku, currency, quantity: Math.min(99, inBag + quantity), personalization: values });
+      window.dispatchEvent(new Event('gnm-cart-changed'));
+      if (destination === 'checkout') router.push('/cart');
+      else setMessage(text.added);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : text.couldNotAdd);
     } finally {
@@ -50,6 +84,40 @@ export function ProductPurchasePanel({ productId, variantSku, currency, fields, 
 
   return (
     <div className="flex flex-col gap-6">
+      <div className="flex flex-col gap-3">
+        <div className="flex items-baseline gap-3">
+          <span className="text-[1.5rem] font-semibold text-slate-900">{formatPrice(variant.price.amountMinor, variant.price.currency)}</span>
+          {variant.compareAt ? (
+            <span className="text-slate-500 line-through">{formatPrice(variant.compareAt.amountMinor, variant.compareAt.currency)}</span>
+          ) : null}
+          {rating ? (
+            <span className="ms-auto inline-flex items-center gap-1 rounded-full border border-slate-200 px-3 py-1 text-sm text-slate-700">
+              <span style={{ color: '#f5a623' }} aria-hidden="true">★</span>{rating.rating.toFixed(1)} <span className="text-slate-400">·</span> {rating.count}
+            </span>
+          ) : null}
+        </div>
+        <span className="text-sm text-slate-500">{text.inclusiveTaxes}<span className="mx-2 text-slate-300" aria-hidden="true">|</span>{text.productCode}: <span className="font-mono text-slate-600">{variant.sku}</span></span>
+      </div>
+      {variants.length > 1 ? (
+        <div className="flex flex-col gap-3" role="radiogroup" aria-label={text.selectVariant}>
+          <span className="text-sm font-medium text-slate-900">{text.selectVariant}</span>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+            {variants.map((item, index) => (
+              <button
+                key={item.sku}
+                type="button"
+                role="radio"
+                aria-checked={index === selected}
+                onClick={() => setSelected(index)}
+                className={`flex flex-col items-center justify-center gap-1 rounded-xl border px-3 py-3 text-sm cursor-pointer transition-colors ${index === selected ? 'border-lime-600 bg-lime-50 text-slate-900 ring-1 ring-lime-600' : 'border-slate-200 bg-white text-slate-700 hover:border-slate-400'}`}
+              >
+                <span className="font-medium text-center">{item.title}</span>
+                <span className="text-xs text-slate-500">{formatPrice(item.price.amountMinor, item.price.currency)}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
       {fields.length ? (
         <div className="flex flex-col gap-4">
           {fields.map((field) => (
@@ -70,13 +138,32 @@ export function ProductPurchasePanel({ productId, variantSku, currency, fields, 
         </div>
       ) : null}
       {message ? <p className="text-sm font-medium text-slate-700" role="status">{message}</p> : null}
+      <div className="flex items-center gap-4">
+        <span id="qty-label" className="text-sm font-medium text-slate-900">{text.quantity}</span>
+        <div className="inline-flex items-center rounded-full border border-slate-300" role="group" aria-labelledby="qty-label">
+          <button type="button" aria-label={text.decrease} disabled={quantity <= 1} onClick={() => setQuantity((current) => Math.max(1, current - 1))} className="h-10 w-10 flex items-center justify-center text-lg cursor-pointer disabled:opacity-40">−</button>
+          <span className="min-w-8 text-center text-sm font-semibold tabular-nums" aria-live="polite">{quantity}</span>
+          <button type="button" aria-label={text.increase} disabled={quantity >= 20} onClick={() => setQuantity((current) => Math.min(20, current + 1))} className="h-10 w-10 flex items-center justify-center text-lg cursor-pointer disabled:opacity-40">+</button>
+        </div>
+      </div>
       <div className="sticky bottom-0 bg-white pt-4 pb-4 z-20">
         <div className="flex items-center gap-3">
           <button
             type="button"
+            onClick={toggleFavourite}
+            aria-pressed={favourite}
+            aria-label={favourite ? text.removeFromFavourites : text.addToFavourites}
+            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[14px] border border-slate-300 bg-white cursor-pointer hover:bg-slate-50 active:scale-95 transition-transform"
+          >
+            <svg width="22" height="22" viewBox="0 0 24 24" fill={favourite ? '#e11d48' : 'none'} stroke={favourite ? '#e11d48' : '#0f172a'} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M12 21s-7.5-4.6-9.6-9.2C.9 8.4 2.7 5 6.1 5c2 0 3.2 1.1 3.9 2.2h4C14.7 6.1 15.9 5 17.9 5c3.4 0 5.2 3.4 3.7 6.8C19.5 16.4 12 21 12 21z" />
+            </svg>
+          </button>
+          <button
+            type="button"
             disabled={busy}
             onClick={() => void submit('cart')}
-            className="h-12 flex-1 rounded-[14px] border border-slate-900 bg-white font-semibold text-slate-900 cursor-pointer hover:bg-slate-50 active:scale-95 transition-transform"
+            className="h-12 flex-1 rounded-[14px] border-2 border-lime-600 bg-lime-600 font-semibold text-white cursor-pointer hover:bg-lime-700 active:scale-95 transition-transform disabled:opacity-60"
           >
             {text.addToCart}
           </button>
@@ -84,7 +171,7 @@ export function ProductPurchasePanel({ productId, variantSku, currency, fields, 
             type="button"
             disabled={busy}
             onClick={() => void submit('checkout')}
-            className="h-12 flex-1 rounded-[14px] bg-lime-600 font-semibold text-white cursor-pointer hover:bg-lime-700 active:scale-95 transition-transform"
+            className="h-12 flex-1 rounded-[14px] border-2 border-lime-600 bg-white font-semibold text-lime-700 cursor-pointer hover:bg-lime-50 active:scale-95 transition-transform disabled:opacity-60"
           >
             {text.buyNow}
           </button>

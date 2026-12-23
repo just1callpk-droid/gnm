@@ -18,7 +18,7 @@ export function MobileMenu({ menus, locale }: { menus: MobileMenuItem[]; locale:
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState<number | null>(null);
   const pathname = usePathname();
-  const label = locale === 'ar' ? { menu: 'القائمة', close: 'إغلاق' } : { menu: 'Menu', close: 'Close' };
+  const label = { menu: 'Menu', close: 'Close' };
 
   useEffect(() => setOpen(false), [pathname]);
   useEffect(() => {

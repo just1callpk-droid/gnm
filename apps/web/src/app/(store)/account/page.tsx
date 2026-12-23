@@ -9,7 +9,8 @@ type Order = { id: string; number: string; status: string; totalMinor: number; c
 export default function AccountPage() {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [orders, setOrders] = useState<Order[]>([]);
-  const [mode, setMode] = useState<'login' | 'register' | 'forgot' | 'reset'>('login');
+  const [mode, setMode] = useState<'login' | 'register' | 'verify' | 'forgot' | 'reset'>('login');
+  const [code, setCode] = useState('');
   const [email, setEmail] = useState('');
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
@@ -49,10 +50,40 @@ export default function AccountPage() {
       body: JSON.stringify({ email, password, ...(mode === 'register' ? { name } : {}) }),
     });
     if (!response.ok) {
-      const payload = (await response.json()) as { error?: { message?: string } };
+      const payload = (await response.json()) as { error?: { code?: string; message?: string } };
+      if (payload.error?.code === 'EMAIL_NOT_VERIFIED') {
+        setMode('verify'); setCode(''); setSuccess('Your email is not verified yet. Enter the code we sent you, or ask for a new one.'); setLoading(false); return;
+      }
       setError(payload.error?.message ?? 'Unable to continue'); setLoading(false); return;
     }
+    if (mode === 'register') {
+      setPassword(''); setCode(''); setMode('verify'); setSuccess(`We emailed a 6-digit code to ${email}.`); setLoading(false); return;
+    }
     setPassword(''); await loadAccount();
+  }
+
+  async function verifyCode(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault(); setLoading(true); setError('');
+    const response = await fetch('/api/account/verify', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, code }),
+    });
+    if (!response.ok) {
+      const payload = (await response.json()) as { error?: { message?: string } };
+      setError(payload.error?.message ?? 'Unable to verify the code'); setLoading(false); return;
+    }
+    setCode(''); setSuccess(''); await loadAccount();
+  }
+
+  async function resendCode(): Promise<void> {
+    setError(''); setSuccess('');
+    const response = await fetch('/api/account/verify/resend', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email }),
+    });
+    if (!response.ok) {
+      const payload = (await response.json()) as { error?: { message?: string } };
+      setError(payload.error?.message ?? 'Unable to send a new code right now.'); return;
+    }
+    setSuccess('A new code is on its way.');
   }
 
   async function requestReset(event: FormEvent<HTMLFormElement>): Promise<void> {
@@ -121,8 +152,8 @@ export default function AccountPage() {
     <section className="account-shell">
       <div className="account-card">
         <img className="admin-auth-logo" src="/gnm-logo.png" alt="GNM Logo" width="132" height="64" />
-        {mode !== 'reset' && <div className="account-tabs"><button className={mode === 'login' ? 'active' : ''} onClick={() => { setMode('login'); setSuccess(''); }} type="button">Sign in</button><button className={mode === 'register' ? 'active' : ''} onClick={() => { setMode('register'); setSuccess(''); }} type="button">Create account</button></div>}
-        <h1>{mode === 'login' ? 'Welcome back' : mode === 'register' ? 'Create your account' : mode === 'forgot' ? 'Reset your password' : 'Choose a new password'}</h1>
+        {mode !== 'reset' && mode !== 'verify' && <div className="account-tabs"><button className={mode === 'login' ? 'active' : ''} onClick={() => { setMode('login'); setSuccess(''); }} type="button">Sign in</button><button className={mode === 'register' ? 'active' : ''} onClick={() => { setMode('register'); setSuccess(''); }} type="button">Create account</button></div>}
+        <h1>{mode === 'login' ? 'Welcome back' : mode === 'register' ? 'Create your account' : mode === 'verify' ? 'Verify your email' : mode === 'forgot' ? 'Reset your password' : 'Choose a new password'}</h1>
         {(mode === 'login' || mode === 'register') && <form onSubmit={(event) => void submit(event)}>
           {mode === 'register' && <label className="admin-field">Name<input autoComplete="name" minLength={2} required value={name} onChange={(event) => setName(event.target.value)} /></label>}
           <label className="admin-field">Email<input autoComplete="email" type="email" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
@@ -130,6 +161,14 @@ export default function AccountPage() {
           {error && <p className="form-message" role="alert">{error}</p>}{success && <p className="admin-success">{success}</p>}
           <button className="primary-button full" disabled={loading} type="submit">{loading ? 'Please wait…' : mode === 'login' ? 'Sign in' : 'Create account'}</button>
           {mode === 'login' && <button className="text-button full" onClick={() => { setMode('forgot'); setError(''); }} type="button">Forgot password?</button>}
+        </form>}
+        {mode === 'verify' && <form onSubmit={(event) => void verifyCode(event)}>
+          <label className="admin-field">Email<input autoComplete="email" type="email" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
+          <label className="admin-field">6-digit code<input autoComplete="one-time-code" inputMode="numeric" maxLength={6} minLength={6} pattern="\d{6}" required value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, ''))} /></label>
+          {error && <p className="form-message" role="alert">{error}</p>}{success && <p className="admin-success">{success}</p>}
+          <button className="primary-button full" disabled={loading || code.length !== 6} type="submit">{loading ? 'Please wait…' : 'Verify and continue'}</button>
+          <button className="text-button full" onClick={() => void resendCode()} type="button">Send a new code</button>
+          <button className="text-button full" onClick={() => { setMode('login'); setError(''); setSuccess(''); }} type="button">Back to sign in</button>
         </form>}
         {mode === 'forgot' && <form onSubmit={(event) => void requestReset(event)}><label className="admin-field">Email<input autoComplete="email" type="email" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>{error && <p className="form-message" role="alert">{error}</p>}{success && <p className="admin-success">{success}</p>}<button className="primary-button full" disabled={loading} type="submit">Send reset link</button><button className="text-button full" onClick={() => setMode('login')} type="button">Back to sign in</button></form>}
         {mode === 'reset' && <form onSubmit={(event) => void resetPassword(event)}><label className="admin-field">New password<input autoComplete="new-password" minLength={12} type="password" required value={password} onChange={(event) => setPassword(event.target.value)} /></label>{error && <p className="form-message" role="alert">{error}</p>}<button className="primary-button full" disabled={loading} type="submit">Update password</button></form>}

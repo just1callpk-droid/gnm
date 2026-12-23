@@ -1,8 +1,8 @@
 # giftsnmoments Commerce Store
 
-Database-driven Next.js storefront and Shopify-style admin for the captured UAE storefront visual,
-rebranded for giftsnmoments with the GNM mark.
-reference. See [../IMPLEMENTATION_PLAN.md](../IMPLEMENTATION_PLAN.md) and [BUILD_STATUS.md](BUILD_STATUS.md).
+Database-driven Next.js storefront and Shopify-style admin for the giftsnmoments project,
+built and branded with the GNM mark for the UAE market.
+See [../IMPLEMENTATION_PLAN.md](../IMPLEMENTATION_PLAN.md) and [BUILD_STATUS.md](BUILD_STATUS.md).
 
 ## Workspace
 
@@ -18,7 +18,7 @@ reference. See [../IMPLEMENTATION_PLAN.md](../IMPLEMENTATION_PLAN.md) and [BUILD
 - Captured responsive storefront and product routes with the final GNM logo and runtime rebranding
 - Database catalog, CSV import/export, inventory reservations/transfers and multi-location fulfillment
 - Cart, checkout, promotions, gift cards, delivery/tax, customer accounts and order lifecycle
-- Safepay checkout/webhook/refund code paths behind deterministic test fakes
+- Cash on delivery at launch; Safepay checkout/webhook/refund code stays in place but is off until keys are set
 - Shopify-style staff/RBAC, CMS, markets, customers, marketing, integrations and audit admin
 - SEO sitemap/robots/redirects and encrypted Google Search Console OAuth
 - Tenant-namespaced signed R2 uploads, scheduled campaign dispatch, and a signed ERP webhook adapter
@@ -40,4 +40,3 @@ must not modify it.
 
 The bootstrap command is disabled in production. It creates a local development credential only;
 production staff accounts must be provisioned through an approved identity workflow.
-

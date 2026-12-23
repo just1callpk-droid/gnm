@@ -115,7 +115,7 @@ describe('storefront market pricing routes', () => {
       storefrontCatalog: {
         async list() { return []; },
         async getBySlug() { return null; },
-        async getCollection(_orgId, _path, _market, _page, _locale, listing) { listings.push(listing); return null; },
+        async getCollection(_orgId, _path, _market, _page, listing) { listings.push(listing); return null; },
       },
       resolveSession: async () => null,
       resolveStorefront: async (host) => (host === 'shop.pk' ? { orgId: 'org_a' } : null),
@@ -162,29 +162,6 @@ describe('storefront market pricing routes', () => {
     expect(tooMany.statusCode).toBe(400);
     expect(invalid.statusCode).toBe(400);
     expect(calls).toEqual([{ method: 'list:red-roses,bahrain--red-roses', orgId: 'org_a', marketCode: 'PK' }]);
-    await app.close();
-  });
-
-  it('passes the Arabic locale through and rejects unknown languages', async () => {
-    const locales: Array<string | undefined> = [];
-    const app = await buildApp({
-      catalog: unusedCatalog,
-      storefrontCatalog: {
-        async list(_orgId, input) { locales.push(input.locale); return []; },
-        async getBySlug(_orgId, _slug, _market, locale) { locales.push(locale); return null; },
-        async getCollection(_orgId, _path, _market, _page, locale) { locales.push(locale); return null; },
-      },
-      resolveSession: async () => null,
-      resolveStorefront: async (host) => (host === 'shop.pk' ? { orgId: 'org_a' } : null),
-    });
-    const headers = { 'x-storefront-domain': 'shop.pk' };
-    await app.inject({ method: 'GET', url: '/api/v1/storefront/products?lang=ar', headers });
-    await app.inject({ method: 'GET', url: '/api/v1/storefront/products/roses?lang=ar', headers });
-    await app.inject({ method: 'GET', url: '/api/v1/storefront/collections/by-path?path=%2Froses&lang=ar', headers });
-    await app.inject({ method: 'GET', url: '/api/v1/storefront/products?lang=en', headers });
-    const bad = await app.inject({ method: 'GET', url: '/api/v1/storefront/products?lang=fr', headers });
-    expect(bad.statusCode).toBe(400);
-    expect(locales).toEqual(['ar', 'ar', 'ar', undefined]);
     await app.close();
   });
 });

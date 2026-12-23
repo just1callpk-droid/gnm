@@ -11,7 +11,7 @@ import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
 
 const root = resolve(import.meta.dirname, '..');
-const site = resolve(root, '../site');
+const site = resolve(process.env.GNM_CLONE_SITE ?? resolve(root, '../Unified Inbox/archive/fnp-ae-clone/site'));
 const output = resolve(root, 'data/facets-import.json');
 const MARKER = 'initialFacets\\":';
 const ARABIC = /[؀-ۿ]/;

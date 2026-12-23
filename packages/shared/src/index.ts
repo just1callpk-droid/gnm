@@ -228,6 +228,8 @@ export const productInputSchema = z.object({
   /** Lowercase words joined by '-'; '--' separates a path segment (e.g. 'bahrain--red-roses'). */
   slug: productSlugSchema,
   description: z.string().default(''),
+  /** Plain text shown under "Care Instructions" on the product page; one tip per line. */
+  careInstructions: z.string().max(5000).default(''),
   status: z.enum(['DRAFT', 'ACTIVE', 'ARCHIVED']).default('DRAFT'),
   productType: z.string().trim().max(120).default(''),
   vendor: z.string().trim().max(120).default('giftsnmoments'),
@@ -270,6 +272,7 @@ export const productUpdateSchema = z.object({
   title: productShape.title.optional(),
   slug: productShape.slug.optional(),
   description: productShape.description.unwrap().optional(),
+  careInstructions: productShape.careInstructions.unwrap().optional(),
   status: productShape.status.unwrap().optional(),
   productType: productShape.productType.unwrap().optional(),
   vendor: productShape.vendor.unwrap().optional(),

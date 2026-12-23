@@ -13,9 +13,9 @@ Updated: 2026-12-04
 | M4 — Cart, checkout and orders | Done | Database carts, totals, delivery/tax, checkout, customer history, fulfillment, returns/replacements and refunds | Run staging acceptance with real providers |
 | M5 — Payments | Safepay code complete | Checkout, signed/replay-safe webhooks, idempotency, partial/full refunds and deterministic fakes | Merchant activation; JazzCash/Easypaisa/Azan Pay contracts and certification |
 | M6 — Shopify-style CMS/admin | Code complete, activation gated | Catalog, media upload, orders, inventory, customers, content, markets, delivery/tax, staff/roles, marketing, settings, audit and CSV import/export | Add production provider credentials |
-| M7 — Accounts and customer lifecycle | Done except outbound email | Registration/login, one-time password reset, profile, addresses and order history | Connect transactional email provider |
+| M7 — Accounts and customer lifecycle | Done; needs Resend keys | Registration with a 6-digit emailed code (10 min, 5 tries, 1 resend a minute), login, one-time password reset, profile, addresses and order history | Set `RESEND_API_KEY` and `EMAIL_FROM` (domain verified in Resend) |
 | M8 — Marketing, SEO and integrations | Code complete, activation gated | Promotions, consent-aware scheduled campaign dispatch, signed ERP connector, gift cards, referrals, loyalty, Google/Meta feeds, sitemap/robots/redirects and encrypted Search Console OAuth | Delivery/ERP provider credentials and contract mapping |
-| M9 — Localization and markets | Partial | Currency/market-aware domain models and captured Arabic route support | Complete Arabic translations, RTL parity and production exchange-rate/tax configuration |
+| M9 — Localization and markets | Partial | Currency/market-aware domain models. Arabic was removed: the store is English only for now | Production exchange-rate/tax configuration |
 | M10 — Production launch and operations | Code complete, activation gated | Rate limiting, security headers, secret redaction, deployment/backup/rollback runbook and passing production build | Cloud credentials, staging deployment, monitoring destinations and launch acceptance |
 
 ## Implemented and verified
@@ -29,7 +29,7 @@ Updated: 2026-12-04
 - Integer-minor-unit money helpers and controlled order state machine
 - Product, role, membership, inventory, cart, order, delivery policy, promotion, and audit schemas
 - Dynamic public product-list/product-detail API resolved by storefront host
-- Captured storefront HTML renderer using the original CSS, fonts, images, scripts, desktop/mobile variants, Arabic routes, and product pages
+- Captured storefront HTML renderer using the original CSS, fonts, images, scripts, desktop/mobile variants, and product pages
 - Runtime-wide giftsnmoments branding with GNM storefront, PWA, admin, cart, catalog, and order identifiers
 - Namespaced captured-asset delivery with a safe `/_next/static` fallback for original hydration
 - Database-backed browser cart, checkout, and order-confirmation surfaces
@@ -82,6 +82,14 @@ it with `pnpm catalog:import`. The review report is stored at
 The local machine uses Node 26 and therefore prints an engine warning. The project and deployment
 are pinned to Node 24, which is the supported target.
 
+## Launch scope
+
+- Payments at launch are cash on delivery only. Online gateways stay off: while no Safepay keys are set,
+  `/storefront/payment-methods` returns just `cod`, and a COD order is confirmed and emailed at once.
+- Email goes through Resend. Without `RESEND_API_KEY` and `EMAIL_FROM`, production refuses sign-ups with a
+  clear error; development prints the code to the API console.
+- Google Search Console OAuth is optional and not needed for launch.
+
 ## Not production-complete yet
 
 The following are planned milestones, not claims of completed behaviour:
@@ -90,7 +98,6 @@ The following are planned milestones, not claims of completed behaviour:
 - Cloudflare R2 credential activation and production archive migration
 - delivery-provider activation and ERP-specific field mapping
 - provider-specific JazzCash, Easypaisa and Azan Pay implementations (merchant contracts unavailable)
-- Arabic translations and full RTL route parity
 - staging/production deployment and operational verification
 
 ## External activation gates
@@ -99,7 +106,7 @@ The following are planned milestones, not claims of completed behaviour:
 - Safepay merchant sandbox/production keys and webhook secret
 - JazzCash, Easypaisa, and Azan Pay merchant documentation, signing keys, and callback approval
 - Google Cloud OAuth client and approved Search Console redirect URI
-- final production domains and email provider
+- final production domains and a verified Resend sending domain (`RESEND_API_KEY`, `EMAIL_FROM`)
 
 No integration is marked live until its credentials, provider-specific webhook verification, and
 sandbox acceptance tests are complete.

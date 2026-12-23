@@ -1,6 +1,5 @@
 import 'server-only';
 import { htmlToDOM, type DOMNode, type Element } from 'html-react-parser';
-import { desktopHeaderHtml as arabicHeaderHtml } from '../storefront/generated/ar/header';
 import { desktopHeaderHtml } from '../storefront/generated/header';
 import type { Locale } from './i18n';
 
@@ -46,8 +45,7 @@ function text(node: DOMNode): string {
 }
 
 const clean = (value: string) => value.replace(/\s+/g, ' ').trim();
-/** Language-neutral path: the Arabic capture links to "/ar/..."; callers add the prefix back with localePath. */
-const neutral = (href: string) => href.replace(/^\/ar(?=\/|$)/, '') || '/';
+const neutral = (href: string) => href || '/';
 
 function parse(html: string): NavMenu[] {
   const dom = htmlToDOM(html) as DOMNode[];
@@ -90,7 +88,7 @@ const cache = new Map<Locale, NavMenu[]>();
 export function headerNav(locale: Locale): NavMenu[] {
   let menus = cache.get(locale);
   if (!menus) {
-    menus = parse(locale === 'ar' ? arabicHeaderHtml : desktopHeaderHtml);
+    menus = parse(desktopHeaderHtml);
     cache.set(locale, menus);
   }
   return menus;

@@ -21,6 +21,24 @@ describe('email notifiers', () => {
     expect(message?.html).not.toContain('<b>Ana</b>');
   });
 
+  it('emails the sign-up code with the name escaped and reports a disabled provider', async () => {
+    const provider = new FakeEmailProvider();
+    const notifiers = createEmailNotifiers(provider, options);
+    const expiresAt = new Date(Date.now() + 10 * 60_000);
+    await expect(
+      notifiers.customerEmailVerification.send({ email: 'a@example.com', name: '<i>Ana</i>', code: '042913', expiresAt }),
+    ).resolves.toBe('SENT');
+    const [message] = provider.sent;
+    expect(message?.subject).toContain('042913');
+    expect(message?.text).toContain('042913');
+    expect(message?.html).toContain('&lt;i&gt;Ana&lt;/i&gt;');
+
+    const disabled = createEmailNotifiers({ async send() { return { status: 'NOT_CONFIGURED' as const }; } }, options);
+    await expect(
+      disabled.customerEmailVerification.send({ email: 'a@example.com', name: 'Ana', code: '111111', expiresAt }),
+    ).resolves.toBe('NOT_CONFIGURED');
+  });
+
   it('points admin resets and invitations at the admin pages', async () => {
     const provider = new FakeEmailProvider();
     const notifiers = createEmailNotifiers(provider, options);

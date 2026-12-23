@@ -1,7 +1,7 @@
 import { jwtVerify, SignJWT } from 'jose';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 
-import { Customer, CustomerPasswordResetToken, LoyaltyAccount, Order, Referral, runTransaction } from '@gnm/db';
+import { Customer, CustomerEmailVerification, CustomerPasswordResetToken, LoyaltyAccount, Order, Referral, runTransaction } from '@gnm/db';
 import { AppError } from '@gnm/shared';
 import type { CustomerAuthResult, CustomerAuthService } from './app.js';
 import { hashPassword, verifyPassword, type PasswordResetNotifier } from './auth.js';
@@ -10,6 +10,20 @@ const CUSTOMER_TOKEN_TTL_SECONDS = 60 * 60;
 const issuer = 'giftsnmoments-commerce';
 const audience = 'giftsnmoments-storefront';
 const PASSWORD_RESET_TTL_MS = 30 * 60 * 1000;
+const EMAIL_CODE_TTL_MS = 10 * 60 * 1000;
+const EMAIL_CODE_RESEND_COOLDOWN_MS = 60 * 1000;
+const EMAIL_CODE_MAX_ATTEMPTS = 5;
+
+/** Sends the sign-up code. NOT_CONFIGURED means no email provider is set up, so nothing was sent. */
+export interface EmailVerificationNotifier {
+  send(input: { email: string; name: string; code: string; expiresAt: Date }): Promise<'SENT' | 'NOT_CONFIGURED'>;
+}
+
+export class DisabledEmailVerificationNotifier implements EmailVerificationNotifier {
+  async send(): Promise<'NOT_CONFIGURED'> {
+    return 'NOT_CONFIGURED';
+  }
+}
 
 function hashOpaqueToken(token: string): string {
   return createHash('sha256').update(token, 'utf8').digest('hex');
@@ -55,8 +69,32 @@ async function profileWithBenefits(orgId: string, customer: Parameters<typeof ma
 export function createMongoCustomerAuthService(
   secret: string,
   notifier: PasswordResetNotifier,
+  verificationNotifier: EmailVerificationNotifier = new DisabledEmailVerificationNotifier(),
 ): CustomerAuthService {
   const key = new TextEncoder().encode(secret);
+
+  // Keyed hash: a leaked database alone cannot be used to brute-force the 6-digit codes.
+  const hashCode = (orgId: string, customerId: string, code: string) =>
+    createHmac('sha256', secret).update(`${orgId}:${customerId}:${code}`).digest('hex');
+
+  async function sendVerificationCode(
+    orgId: string,
+    customer: { _id: { toString(): string }; email: string; name: string },
+  ): Promise<void> {
+    const customerId = customer._id.toString();
+    const code = randomInt(0, 1_000_000).toString().padStart(6, '0');
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + EMAIL_CODE_TTL_MS);
+    await CustomerEmailVerification.findOneAndUpdate(
+      { orgId, customerId },
+      { $set: { codeHash: hashCode(orgId, customerId, code), expiresAt, attempts: 0, sentAt: now } },
+      { upsert: true, setDefaultsOnInsert: true },
+    );
+    const status = await verificationNotifier.send({ email: customer.email, name: customer.name, code, expiresAt });
+    if (status !== 'SENT') {
+      throw new AppError('EMAIL_NOT_CONFIGURED', 503, 'Email delivery is not available right now. Please try again later.');
+    }
+  }
 
   async function issue(
     orgId: string,
@@ -92,7 +130,7 @@ export function createMongoCustomerAuthService(
         _id: payload.sub,
         status: 'ACTIVE',
       }).lean();
-      if (!customer) throw new Error('customer not found');
+      if (!customer || customer.emailVerified === false) throw new Error('customer not found');
       return customer;
     } catch {
       throw new AppError('UNAUTHORIZED', 401, 'Invalid or expired customer session');
@@ -101,18 +139,64 @@ export function createMongoCustomerAuthService(
 
   return {
     async register(orgId, input) {
-      const existing = await Customer.findOne({ orgId, email: input.email }).lean();
-      if (existing) throw new AppError('CUSTOMER_EXISTS', 409, 'An account already exists for this email');
-      const customer = await Customer.create({
-        orgId,
-        email: input.email,
-        name: input.name,
-        passwordHash: await hashPassword(input.password),
-        status: 'ACTIVE',
-        marketingConsent: false,
-        addresses: [],
-      });
+      const existing = await Customer.findOne({ orgId, email: input.email }).select('+passwordHash').lean();
+      if (existing && existing.emailVerified !== false) {
+        throw new AppError('CUSTOMER_EXISTS', 409, 'An account already exists for this email');
+      }
+      const passwordHash = await hashPassword(input.password);
+      // An unverified sign-up can be restarted: the latest name and password win, and a new code is sent.
+      const customer = existing
+        ? await Customer.findOneAndUpdate(
+            { orgId, _id: existing._id },
+            { $set: { name: input.name, passwordHash } },
+            { new: true },
+          ).lean()
+        : await Customer.create({
+            orgId,
+            email: input.email,
+            name: input.name,
+            passwordHash,
+            status: 'ACTIVE',
+            emailVerified: false,
+            marketingConsent: false,
+            addresses: [],
+          });
+      if (!customer) throw new AppError('CUSTOMER_NOT_FOUND', 404, 'Account not found');
+      await sendVerificationCode(orgId, customer);
+      return { email: customer.email, verificationRequired: true as const };
+    },
+
+    async verifyEmail(orgId, input) {
+      const invalid = () => new AppError('INVALID_CODE', 400, 'That code is incorrect or has expired');
+      const customer = await Customer.findOne({ orgId, email: input.email, status: 'ACTIVE' }).lean();
+      if (!customer || customer.emailVerified !== false) throw invalid();
+      const customerId = customer._id.toString();
+      const record = await CustomerEmailVerification.findOne({ orgId, customerId }).lean();
+      if (!record || record.expiresAt.getTime() < Date.now() || record.attempts >= EMAIL_CODE_MAX_ATTEMPTS) throw invalid();
+      // Count the attempt before comparing so parallel guesses cannot exceed the limit.
+      const counted = await CustomerEmailVerification.findOneAndUpdate(
+        { orgId, customerId, attempts: { $lt: EMAIL_CODE_MAX_ATTEMPTS } },
+        { $inc: { attempts: 1 } },
+        { new: true },
+      ).lean();
+      if (!counted) throw invalid();
+      const expected = Buffer.from(counted.codeHash, 'hex');
+      const actual = Buffer.from(hashCode(orgId, customerId, input.code), 'hex');
+      if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) throw invalid();
+      await Customer.updateOne({ orgId, _id: customer._id }, { $set: { emailVerified: true } });
+      await CustomerEmailVerification.deleteOne({ orgId, customerId });
       return issue(orgId, customer);
+    },
+
+    async resendVerification(orgId, email) {
+      const customer = await Customer.findOne({ orgId, email, status: 'ACTIVE' }).lean();
+      // Same quiet answer whether or not the account exists or is already verified.
+      if (!customer || customer.emailVerified !== false) return;
+      const record = await CustomerEmailVerification.findOne({ orgId, customerId: customer._id.toString() }).lean();
+      if (record && Date.now() - record.sentAt.getTime() < EMAIL_CODE_RESEND_COOLDOWN_MS) {
+        throw new AppError('RESEND_TOO_SOON', 429, 'Please wait a minute before asking for another code');
+      }
+      await sendVerificationCode(orgId, customer);
     },
 
     async login(orgId, input) {
@@ -121,6 +205,9 @@ export function createMongoCustomerAuthService(
         .lean();
       if (!customer || !(await verifyPassword(input.password, customer.passwordHash))) {
         throw new AppError('UNAUTHORIZED', 401, 'Invalid email or password');
+      }
+      if (customer.emailVerified === false) {
+        throw new AppError('EMAIL_NOT_VERIFIED', 403, 'Please verify your email with the code we sent you');
       }
       return issue(orgId, customer);
     },

@@ -9,7 +9,7 @@ import { Icon } from './ui';
 
 const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api/v1';
 
-async function collection(path: string, marketCode: string, limit: number, signal: AbortSignal): Promise<StorefrontProduct[]> {
+export async function collection(path: string, marketCode: string, limit: number, signal: AbortSignal): Promise<StorefrontProduct[]> {
   const response = await fetch(`${apiUrl}/storefront/collections/by-path?path=${encodeURIComponent(path)}&limit=${limit}&market=${marketCode}`, {
     headers: { 'x-storefront-domain': process.env.NEXT_PUBLIC_STOREFRONT_DOMAIN ?? window.location.hostname },
     signal,
@@ -30,9 +30,9 @@ function interleave<T>(lists: T[][]): T[] {
 }
 
 export const productHref = (slug: string) => `/gift/${slug.replaceAll('--', '/')}`;
-const needsInput = (product: StorefrontProduct) => (product.personalizationFields ?? []).some((field) => field.required);
+export const needsInput = (product: StorefrontProduct) => (product.personalizationFields ?? []).some((field) => field.required);
 
-function Rail({ children, label }: { children: ReactNode; label: string }) {
+export function Rail({ children, label }: { children: ReactNode; label: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const [progress, setProgress] = useState({ start: 0, size: 1 });
   const update = () => {
@@ -63,7 +63,7 @@ function Rail({ children, label }: { children: ReactNode; label: string }) {
   );
 }
 
-function Tile({
+export function Tile({
   product,
   line,
   busy,
@@ -107,7 +107,7 @@ function Tile({
   );
 }
 
-function SkeletonTiles() {
+export function SkeletonTiles() {
   return (
     <>
       {Array.from({ length: 5 }, (_, index) => (

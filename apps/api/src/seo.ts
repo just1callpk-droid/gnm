@@ -13,11 +13,11 @@ export function createMongoStorefrontSeoService(): StorefrontSeoService {
         { path: '/cart' },
         ...products.map((product) => ({
           path: product.source.sourcePath
-            ? `/${product.source.sourcePath.replace(/^(?:site|mobile-site|rendered-site|ar-site)\//, '').replace(/\/index\.html$/, '')}`
+            ? `/${product.source.sourcePath.replace(/^(?:site|mobile-site|rendered-site)\//, '').replace(/\/index\.html$/, '')}`
             : `/gift/${product.slug}`,
         })),
         ...pages.map((page) => ({
-          path: page.locale.toLowerCase().startsWith('ar') ? `/ar/${page.slug}` : `/${page.slug}`,
+          path: `/${page.slug}`,
           ...(page.updatedAt ? { updatedAt: page.updatedAt.toISOString() } : {}),
         })),
       ];

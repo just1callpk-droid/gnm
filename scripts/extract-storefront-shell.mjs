@@ -178,18 +178,14 @@ const summary = (shell) => ({
 
 async function main() {
   const read = (path) => readFile(join(cloneRoot, path), 'utf8').then(bodyOf);
-  const [home, category, mobile, arabicHome, arabicCategory] = await Promise.all([
+  const [home, category, mobile] = await Promise.all([
     read('site/index.html'),
     read('site/roses/index.html'),
     read('mobile-site/index.html'),
-    read('ar-site/ar/index.html'),
-    read('site/ar/roses/index.html'),
   ]);
   const english = buildShell(category, home, mobile);
-  const arabic = buildShell(arabicCategory, arabicHome, null);
   await writeShell(outDir, english, null);
-  await writeShell(join(outDir, 'ar'), arabic, '../home');
-  process.stdout.write(`${JSON.stringify({ en: summary(english), ar: summary(arabic) }, null, 2)}\n`);
+  process.stdout.write(`${JSON.stringify({ en: summary(english) }, null, 2)}\n`);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();

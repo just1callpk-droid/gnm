@@ -1,6 +1,5 @@
 import { Element } from 'html-react-parser';
 import type { Locale } from '../lib/i18n';
-import { footerHtml as arabicFooterHtml } from './generated/ar/footer';
 import { footerHtml } from './generated/footer';
 import { CapturedHtml, hasClass, textOf, type Replacer } from './html';
 
@@ -22,7 +21,6 @@ const lineClass = 'font-dmSans text-xs leading-4 tracking-normal text-white';
 
 const labels = {
   en: { address: 'Address:', email: 'Email:', support: 'Support:', copyright: 'Copyright', rights: (year: number) => `Copyright © ${year} giftsnmoments. All rights reserved.` },
-  ar: { address: 'العنوان:', email: 'البريد الإلكتروني:', support: 'الدعم:', copyright: 'حقوق النشر', rights: (year: number) => `حقوق النشر © ${year} giftsnmoments. جميع الحقوق محفوظة.` },
 } satisfies Record<Locale, unknown>;
 
 export function StoreFooter({ locale = 'en' }: { locale?: Locale }) {
@@ -56,7 +54,7 @@ export function StoreFooter({ locale = 'en' }: { locale?: Locale }) {
   ];
   return (
     <footer>
-      <CapturedHtml html={locale === 'ar' ? arabicFooterHtml : footerHtml} replacers={replacers} />
+      <CapturedHtml html={footerHtml} replacers={replacers} />
     </footer>
   );
 }

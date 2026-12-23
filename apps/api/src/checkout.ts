@@ -19,6 +19,7 @@ import {
   type StoredCart,
   type StoredOrder,
 } from '@gnm/db';
+import { disabledOrderNotifier, orderEmail, type OrderNotifier } from './notifications.js';
 import type { CheckoutSession, PaymentProvider, PaymentProviderName } from '@gnm/payments';
 import {
   AppError,
@@ -445,6 +446,7 @@ function isDuplicateKeyError(error: unknown): boolean {
 
 export function createMongoCheckoutService(
   providers: Partial<Record<PaymentProviderName, PaymentProvider>>,
+  orderNotifier: OrderNotifier = disabledOrderNotifier,
 ): StorefrontCheckoutService {
   return {
     async createCart(orgId, _actor, input) {
@@ -725,6 +727,8 @@ export function createMongoCheckoutService(
       });
 
       if (parsed.provider === 'cod') {
+        // Cash on delivery is confirmed straight away, so the confirmation email goes out now.
+        void orderNotifier.orderConfirmed(orderEmail(order));
         return {
           orderId: order._id.toString(),
           orderNumber: order.number,

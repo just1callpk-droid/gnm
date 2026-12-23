@@ -2,6 +2,7 @@ import type { StoredOrder } from '@gnm/db';
 import type { EmailProvider } from '@gnm/integrations';
 import type { PasswordResetNotifier } from './auth.js';
 import type { StaffInvitationNotifier } from './admin-identity.js';
+import type { EmailVerificationNotifier } from './customer-auth.js';
 
 export interface OrderEmail {
   orgId: string;
@@ -22,6 +23,7 @@ export interface EmailNotifiers {
   adminPasswordReset: PasswordResetNotifier;
   customerPasswordReset: PasswordResetNotifier;
   staffInvitation: StaffInvitationNotifier;
+  customerEmailVerification: EmailVerificationNotifier;
   orders: OrderNotifier;
 }
 
@@ -92,6 +94,32 @@ export function createEmailNotifiers(
   return {
     adminPasswordReset: passwordReset('/admin/password/reset?token=', 'admin-password-reset'),
     customerPasswordReset: passwordReset('/account?reset=', 'customer-password-reset'),
+
+    customerEmailVerification: {
+      async send({ email, name, code, expiresAt }) {
+        const minutes = Math.max(1, Math.round((expiresAt.getTime() - Date.now()) / 60_000));
+        try {
+          const result = await provider.send({
+            to: email,
+            subject: `${code} is your ${options.storeName} verification code`,
+            text: `Hello ${name},\n\nYour verification code is ${code}. It expires in ${minutes} minutes.\n\nIf you did not create an account, ignore this email.`,
+            html: layout(
+              options.storeName,
+              'Verify your email',
+              `<p>Hello ${escapeHtml(name)},</p><p>Enter this code to finish creating your account. It expires in ${minutes} minutes.</p>`
+                + `<p style="font-size:32px;letter-spacing:8px;font-weight:bold;margin:24px 0">${escapeHtml(code)}</p>`
+                + `<p style="color:#666">If you did not create an account, ignore this email.</p>`,
+            ),
+            // A fresh code per send: a retry of the same send is deduplicated, a resend is not.
+            idempotencyKey: `email-verification:${email}:${expiresAt.getTime()}`,
+          });
+          return result.status === 'SENT' ? 'SENT' : 'NOT_CONFIGURED';
+        } catch (error) {
+          report('email-verification')(error instanceof Error ? error.name : 'UnknownError');
+          return 'NOT_CONFIGURED';
+        }
+      },
+    },
 
     staffInvitation: {
       async send({ email, name, token, expiresAt }) {

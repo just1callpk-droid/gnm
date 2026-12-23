@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { StorefrontProduct } from '../lib/catalog';
-import { apiLang, localePath, type Locale } from '../lib/i18n';
+import { localePath, type Locale } from '../lib/i18n';
 import { formatPrice } from '../lib/market';
 
 /** Search: a box in the header that opens the captured storefront's full search overlay. */
@@ -15,46 +15,46 @@ export interface SuggestionLink {
 }
 
 const IMG = 'https://static-assets-prod.fnp.qa/images/homepage/';
-type Tile = { href: string; image: string; label: { en: string; ar: string } };
+type Tile = { href: string; image: string; label: { en: string } };
 
 const TRENDING_SEARCHES: Tile[] = [
-  { href: '/gifts/birthday', image: '', label: { en: 'Birthday Gifts', ar: 'هدايا عيد ميلاد' } },
-  { href: '/flowers', image: '', label: { en: 'Flowers Delivery', ar: 'توصيل الزهور' } },
-  { href: '/cakes/birthday', image: '', label: { en: 'Birthday Cakes', ar: 'كيك عيد ميلاد' } },
-  { href: '/premium-gifts', image: '', label: { en: 'Premium Gifts', ar: 'هدايا فاخرة' } },
-  { href: '/combos', image: '', label: { en: 'Gift Set', ar: 'مجموعة هدايا' } },
-  { href: '/gifts/anniversary', image: '', label: { en: 'Anniversary Gifts', ar: 'هدايا الذكرى السنوية' } },
+  { href: '/gifts/birthday', image: '', label: { en: 'Birthday Gifts' } },
+  { href: '/flowers', image: '', label: { en: 'Flowers Delivery' } },
+  { href: '/cakes/birthday', image: '', label: { en: 'Birthday Cakes' } },
+  { href: '/premium-gifts', image: '', label: { en: 'Premium Gifts' } },
+  { href: '/combos', image: '', label: { en: 'Gift Set' } },
+  { href: '/gifts/anniversary', image: '', label: { en: 'Anniversary Gifts' } },
 ];
 
 const OCCASIONS: Tile[] = [
-  { href: '/gifts/birthday', image: 'cfbf4c87-dfbb-4933-a148-8d9208118ab5.png', label: { en: 'Birthday', ar: 'عيد ميلاد' } },
-  { href: '/gifts/anniversary', image: 'a4f2bd53-b0ad-43bc-9283-d501545160eb.png', label: { en: 'Anniversary', ar: 'ذكرى سنوية' } },
-  { href: '/gifts/new-born', image: '14fb826b-f7fd-4f2f-85c7-a7eec4d954a9.png', label: { en: 'New Born', ar: 'مولود جديد' } },
-  { href: '/gifts/get-well-soon', image: '4090b7f7-aa87-4f6a-b0d3-b7b1287e7713.png', label: { en: 'Get Well', ar: 'تمنيات بالشفاء' } },
-  { href: '/gifts/congratulations', image: '9d885778-c8ea-42fa-b819-09ec30eaca0e.png', label: { en: 'Congratulations', ar: 'تهانينا' } },
-  { href: '/gifts/miss-you', image: '0bb57747-f576-4a8e-bc13-35b29d001392.png', label: { en: 'Miss You', ar: 'اشتقت إليك' } },
-  { href: '/gifts/christmas', image: '1dcee557-3dfc-49c6-bde0-37b6d19ae04d.png', label: { en: 'Christmas', ar: 'عيد الميلاد المجيد' } },
-  { href: '/gifts/wedding', image: 'c517c711-28a7-402a-aec4-c83835c3dd8d.png', label: { en: 'Wedding', ar: 'زفاف' } },
+  { href: '/gifts/birthday', image: 'cfbf4c87-dfbb-4933-a148-8d9208118ab5.png', label: { en: 'Birthday' } },
+  { href: '/gifts/anniversary', image: 'a4f2bd53-b0ad-43bc-9283-d501545160eb.png', label: { en: 'Anniversary' } },
+  { href: '/gifts/new-born', image: '14fb826b-f7fd-4f2f-85c7-a7eec4d954a9.png', label: { en: 'New Born' } },
+  { href: '/gifts/get-well-soon', image: '4090b7f7-aa87-4f6a-b0d3-b7b1287e7713.png', label: { en: 'Get Well' } },
+  { href: '/gifts/congratulations', image: '9d885778-c8ea-42fa-b819-09ec30eaca0e.png', label: { en: 'Congratulations' } },
+  { href: '/gifts/miss-you', image: '0bb57747-f576-4a8e-bc13-35b29d001392.png', label: { en: 'Miss You' } },
+  { href: '/gifts/christmas', image: '1dcee557-3dfc-49c6-bde0-37b6d19ae04d.png', label: { en: 'Christmas' } },
+  { href: '/gifts/wedding', image: 'c517c711-28a7-402a-aec4-c83835c3dd8d.png', label: { en: 'Wedding' } },
 ];
 
 const CATEGORIES: Tile[] = [
-  { href: '/flowers', image: 'af002712-14f7-4dbb-b60f-4c45678864c6.png', label: { en: 'Flowers', ar: 'زهور' } },
-  { href: '/cakes', image: '64aa859b-c42c-4f15-a738-979df8de1efa.png', label: { en: 'Cake', ar: 'كيك' } },
-  { href: '/combos', image: '6c7ae5f3-517b-4411-aa22-9fb9e408a53b.png', label: { en: 'Gift Set', ar: 'مجموعة هدايا' } },
-  { href: '/branded-gifts', image: '56c23a35-7767-4957-b686-39de4ccad800.png', label: { en: 'Brands', ar: 'ماركات' } },
-  { href: '/gift-hampers', image: '65b766a4-07d1-4f18-9a2a-98bb12e570f9.png', label: { en: 'Hampers', ar: 'سلال هدايا' } },
-  { href: '/plants', image: '72efea8c-57b9-45f4-b840-c41173f8982a.png', label: { en: 'Plants', ar: 'نباتات' } },
-  { href: '/balloons', image: 'eab2a7c4-77e6-4875-acb1-bee0c077013f.png', label: { en: 'Balloons', ar: 'بالونات' } },
-  { href: '/personalised-gifts', image: 'f988c8f3-a485-414b-8468-42aa695da5e2.png', label: { en: 'Personalised', ar: 'هدايا مخصصة' } },
+  { href: '/flowers', image: 'af002712-14f7-4dbb-b60f-4c45678864c6.png', label: { en: 'Flowers' } },
+  { href: '/cakes', image: '64aa859b-c42c-4f15-a738-979df8de1efa.png', label: { en: 'Cake' } },
+  { href: '/combos', image: '6c7ae5f3-517b-4411-aa22-9fb9e408a53b.png', label: { en: 'Gift Set' } },
+  { href: '/branded-gifts', image: '56c23a35-7767-4957-b686-39de4ccad800.png', label: { en: 'Brands' } },
+  { href: '/gift-hampers', image: '65b766a4-07d1-4f18-9a2a-98bb12e570f9.png', label: { en: 'Hampers' } },
+  { href: '/plants', image: '72efea8c-57b9-45f4-b840-c41173f8982a.png', label: { en: 'Plants' } },
+  { href: '/balloons', image: 'eab2a7c4-77e6-4875-acb1-bee0c077013f.png', label: { en: 'Balloons' } },
+  { href: '/personalised-gifts', image: 'f988c8f3-a485-414b-8468-42aa695da5e2.png', label: { en: 'Personalised' } },
 ];
 
 const RELATIONS: Tile[] = [
-  { href: '/gifts/for-him', image: 'ed46da9d-e9f0-460d-95f6-1ecc86ec773a.png', label: { en: 'Him', ar: 'له' } },
-  { href: '/gifts/for-her', image: 'ea8c6d15-a556-4c5a-be12-9f63d6a89d06.png', label: { en: 'Her', ar: 'لها' } },
-  { href: '/gifts/for-mother', image: '6de1af99-e996-4b2b-a33c-56e212963905.png', label: { en: 'Mother', ar: 'الأم' } },
-  { href: '/gifts/for-father', image: 'c827660a-5ac9-4224-889d-96ea3d705189.png', label: { en: 'Father', ar: 'الأب' } },
-  { href: '/gifts/for-husband', image: '21f27fb0-79e9-4e89-9d79-f609b5469b22.png', label: { en: 'Husband', ar: 'الزوج' } },
-  { href: '/gifts/for-wife', image: 'f1ad60a9-fb24-4ec0-bc21-5b80ac24c522.png', label: { en: 'Wife', ar: 'الزوجة' } },
+  { href: '/gifts/for-him', image: 'ed46da9d-e9f0-460d-95f6-1ecc86ec773a.png', label: { en: 'Him' } },
+  { href: '/gifts/for-her', image: 'ea8c6d15-a556-4c5a-be12-9f63d6a89d06.png', label: { en: 'Her' } },
+  { href: '/gifts/for-mother', image: '6de1af99-e996-4b2b-a33c-56e212963905.png', label: { en: 'Mother' } },
+  { href: '/gifts/for-father', image: 'c827660a-5ac9-4224-889d-96ea3d705189.png', label: { en: 'Father' } },
+  { href: '/gifts/for-husband', image: '21f27fb0-79e9-4e89-9d79-f609b5469b22.png', label: { en: 'Husband' } },
+  { href: '/gifts/for-wife', image: 'f1ad60a9-fb24-4ec0-bc21-5b80ac24c522.png', label: { en: 'Wife' } },
 ];
 
 const TEXT = {
@@ -77,29 +77,9 @@ const TEXT = {
     noResultsBody: (query: string) => `No results for "${query}". Try a different search.`,
     search: 'Search',
   },
-  ar: {
-    placeholder: (keyword: string) => `ابحث عن '${keyword}' 💐`,
-    trendingSearches: 'عمليات البحث الرائجة',
-    recentSearches: 'عمليات البحث الأخيرة',
-    clear: 'مسح',
-    bestsellingGifts: 'الهدايا الأكثر مبيعاً',
-    viewAll: 'عرض الكل',
-    trendingOccasion: 'المناسبات الرائجة',
-    trendingCategories: 'الفئات الرائجة',
-    giftForRelation: 'هدايا حسب العلاقة',
-    searchSuggestions: 'اقتراحات البحث',
-    relatedProducts: 'منتجات ذات صلة',
-    cancel: 'إلغاء',
-    clearSearch: 'مسح البحث',
-    next: 'التالي',
-    noResultsLead: 'عذراً!',
-    noResultsBody: (query: string) => `لا توجد نتائج لـ "${query}". جرّب بحثاً مختلفاً.`,
-    search: 'بحث',
-  },
 };
 
 const ROTATING = ['anniversary gifts', 'birthday cakes', 'flowers', 'gift hampers', 'red roses'];
-const ROTATING_AR = ['هدايا الذكرى السنوية', 'كيك عيد ميلاد', 'زهور', 'سلال هدايا', 'ورد أحمر'];
 const RECENT_KEY = 'gnm-recent-searches';
 const apiUrl = (process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api/v1').replace(/\/$/, '');
 
@@ -136,8 +116,8 @@ function Rail({ children, label }: { children: ReactNode; label: string }) {
       <button
         type="button"
         aria-label={label}
-        className="hidden md:flex absolute end-0 top-[38%] -translate-y-1/2 w-11 h-11 rounded-full bg-white shadow-md border border-slate-100 items-center justify-center cursor-pointer text-slate-900 active:scale-95 rtl:rotate-180"
-        onClick={() => ref.current?.scrollBy({ left: (document.dir === 'rtl' ? -1 : 1) * 320, behavior: 'smooth' })}
+        className="hidden md:flex absolute end-0 top-[38%] -translate-y-1/2 w-11 h-11 rounded-full bg-white shadow-md border border-slate-100 items-center justify-center cursor-pointer text-slate-900 active:scale-95"
+        onClick={() => ref.current?.scrollBy({ left: 320, behavior: 'smooth' })}
       >
         <Icon path={CARET} />
       </button>
@@ -204,10 +184,9 @@ export function SearchOverlay({ locale = 'en', marketCode, suggestions, compact 
   const [results, setResults] = useState<{ query: string; products: StorefrontProduct[] } | null>(null);
   const [loading, setLoading] = useState(false);
   const input = useRef<HTMLInputElement>(null);
-  const keywords = locale === 'ar' ? ROTATING_AR : ROTATING;
+  const keywords = ROTATING;
   const trimmed = query.trim();
-  const lang = apiLang(locale);
-  const langParam = lang ? `&lang=${lang}` : '';
+  const langParam = '';
 
   useEffect(() => {
     const timer = window.setInterval(() => setKeyword((value) => (value + 1) % keywords.length), 2500);

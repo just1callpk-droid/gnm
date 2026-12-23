@@ -27,6 +27,7 @@ interface ProductRecord {
   slug: string;
   status: ProductStatus;
   description?: string;
+  careInstructions?: string;
   productType?: string;
   vendor?: string;
   tags?: string[];
@@ -80,6 +81,7 @@ export function ProductEditor({
   const [slug, setSlug] = useState('');
   const [slugTouched, setSlugTouched] = useState(false);
   const [description, setDescription] = useState('');
+  const [careInstructions, setCareInstructions] = useState('');
   const [status, setStatus] = useState<ProductStatus>('DRAFT');
   const [productType, setProductType] = useState('');
   const [vendor, setVendor] = useState('giftsnmoments');
@@ -101,6 +103,7 @@ export function ProductEditor({
         setSlug(product.slug);
         setSlugTouched(true);
         setDescription(product.description ?? '');
+        setCareInstructions(product.careInstructions ?? '');
         setStatus(product.status);
         setProductType(product.productType ?? '');
         setVendor(product.vendor ?? '');
@@ -185,6 +188,7 @@ export function ProductEditor({
       title: title.trim(),
       slug,
       description,
+      careInstructions,
       status,
       productType: productType.trim(),
       vendor: vendor.trim(),
@@ -242,6 +246,11 @@ export function ProductEditor({
             <label className="adm-field">
               <span>Description</span>
               <textarea rows={8} value={description} disabled={disabled} onChange={(event) => setDescription(event.target.value)} />
+            </label>
+            <label className="adm-field">
+              <span>Care instructions</span>
+              <textarea rows={4} maxLength={5000} value={careInstructions} disabled={disabled} placeholder="One tip per line, e.g. Keep away from direct sunlight"
+                onChange={(event) => setCareInstructions(event.target.value)} />
             </label>
           </Card>
 

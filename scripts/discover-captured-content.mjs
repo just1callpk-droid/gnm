@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { bodyOf, elementAt, rewrite } from './extract-storefront-shell.mjs';
 
 const storeRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const site = resolve(storeRoot, '../site');
+const site = resolve(process.env.GNM_CLONE_SITE ?? resolve(storeRoot, '../Unified Inbox/archive/fnp-ae-clone/site'));
 
 const STATIC_PAGES = ['about-us', 'contact-us', 'faqs', 'privacy-policy', 'terms-conditions'];
 

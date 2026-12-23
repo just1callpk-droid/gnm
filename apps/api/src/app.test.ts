@@ -114,6 +114,7 @@ const productInput: ProductInput = {
   title: 'New Product',
   slug: 'new-product',
   description: '',
+  careInstructions: '',
   status: 'DRAFT',
   productType: 'Flowers',
   vendor: 'giftsnmoments',
@@ -510,7 +511,14 @@ describe('commerce API', () => {
     const customerAuth = {
       async register(orgId: string, input: { email: string; name: string; password: string }) {
         calls.push({ method: 'register', orgId, ...input });
-        return { accessToken: 'customer-token', expiresIn: 3600, customer: { id: 'customer_1', email: input.email, name: input.name } };
+        return { email: input.email, verificationRequired: true as const };
+      },
+      async verifyEmail(orgId: string, input: { email: string; code: string }) {
+        calls.push({ method: 'verifyEmail', orgId, ...input });
+        return { accessToken: 'customer-token', expiresIn: 3600, customer: { id: 'customer_1', email: input.email, name: 'Customer' } };
+      },
+      async resendVerification(orgId: string, email: string) {
+        calls.push({ method: 'resendVerification', orgId, email });
       },
       async login(orgId: string, input: { email: string; password: string }) {
         calls.push({ method: 'login', orgId, ...input });
@@ -555,8 +563,26 @@ describe('commerce API', () => {
       headers: { 'x-storefront-domain': 'shop.ae' },
       payload: { orgId: 'org_b', email: 'customer@example.test', name: 'Customer', password: 'a-secure-customer-password' },
     });
-    expect(register.statusCode).toBe(201);
-    expect(register.json().data.accessToken).toBe('customer-token');
+    expect(register.statusCode).toBe(202);
+    expect(register.json().data).toEqual({ email: 'customer@example.test', verificationRequired: true });
+    expect(register.json().data.accessToken).toBeUndefined();
+
+    const badCode = await app.inject({
+      method: 'POST', url: '/api/v1/storefront/account/verify',
+      headers: { 'x-storefront-domain': 'shop.ae' }, payload: { email: 'customer@example.test', code: '12ab56' },
+    });
+    expect(badCode.statusCode).toBe(400);
+    const verify = await app.inject({
+      method: 'POST', url: '/api/v1/storefront/account/verify',
+      headers: { 'x-storefront-domain': 'shop.ae' }, payload: { orgId: 'org_b', email: 'customer@example.test', code: '123456' },
+    });
+    expect(verify.statusCode).toBe(200);
+    expect(verify.json().data.accessToken).toBe('customer-token');
+    const resend = await app.inject({
+      method: 'POST', url: '/api/v1/storefront/account/verify/resend',
+      headers: { 'x-storefront-domain': 'shop.ae' }, payload: { email: 'customer@example.test' },
+    });
+    expect(resend.statusCode).toBe(202);
 
     const profile = await app.inject({
       method: 'GET',
@@ -577,9 +603,11 @@ describe('commerce API', () => {
     });
     expect(forgot.statusCode).toBe(202);
     expect(calls[0]).toMatchObject({ method: 'register', orgId: 'org_a', email: 'customer@example.test' });
-    expect(calls[1]).toEqual({ method: 'profile', orgId: 'org_a', token: 'customer-token' });
-    expect(calls[2]).toEqual({ method: 'orders', orgId: 'org_a', token: 'customer-token' });
-    expect(calls[3]).toEqual({ method: 'requestPasswordReset', orgId: 'org_a', email: 'customer@example.test' });
+    expect(calls[1]).toEqual({ method: 'verifyEmail', orgId: 'org_a', email: 'customer@example.test', code: '123456' });
+    expect(calls[2]).toEqual({ method: 'resendVerification', orgId: 'org_a', email: 'customer@example.test' });
+    expect(calls[3]).toEqual({ method: 'profile', orgId: 'org_a', token: 'customer-token' });
+    expect(calls[4]).toEqual({ method: 'orders', orgId: 'org_a', token: 'customer-token' });
+    expect(calls[5]).toEqual({ method: 'requestPasswordReset', orgId: 'org_a', email: 'customer@example.test' });
     await app.close();
   });
 

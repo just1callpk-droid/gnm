@@ -13,6 +13,10 @@ const envSchema = z.object({
   SAFEPAY_API_KEY: z.string().min(1).optional(),
   SAFEPAY_SECRET_KEY: z.string().min(1).optional(),
   SAFEPAY_WEBHOOK_SECRET: z.string().min(1).optional(),
+  RESEND_API_KEY: z.string().min(1).optional(),
+  /** Sender shown on emails, on a domain verified in Resend, e.g. "giftsnmoments <orders@yourdomain.com>". */
+  EMAIL_FROM: z.string().min(3).optional(),
+  STORE_NAME: z.string().min(1).default('giftsnmoments'),
   ENCRYPTION_KEY: z.string().min(1).optional(),
   GOOGLE_OAUTH_CLIENT_ID: z.string().min(1).optional(),
   GOOGLE_OAUTH_CLIENT_SECRET: z.string().min(1).optional(),

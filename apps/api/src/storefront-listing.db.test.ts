@@ -42,7 +42,7 @@ describe('storefront collection listing', () => {
   });
 
   it('filters, sorts and pages the matching products', async () => {
-    const page = await service.getCollection(orgId, '/red-velvet-cakes', 'AE', { limit: 1, offset: 0 }, undefined, {
+    const page = await service.getCollection(orgId, '/red-velvet-cakes', 'AE', { limit: 1, offset: 0 }, {
       selection: { values: { OCCASION: ['Birthday', 'Anniversary'] }, price: { max: 200 } },
       sort: 'price_low',
     });

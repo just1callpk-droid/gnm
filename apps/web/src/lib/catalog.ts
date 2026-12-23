@@ -1,5 +1,5 @@
 import { FACET_PARAMS, productSlugFromPath, type FacetGroup, type SortOption } from '@gnm/shared';
-import { apiLang, type Locale } from './i18n';
+import type { Locale } from './i18n';
 import { formatPrice, type Market } from './market';
 
 export interface StorefrontProduct {
@@ -7,6 +7,8 @@ export interface StorefrontProduct {
   title: string;
   slug: string;
   description?: string;
+  /** Plain text, one tip per line. */
+  careInstructions?: string;
   productType?: string;
   vendor?: string;
   tags?: string[];
@@ -16,6 +18,11 @@ export interface StorefrontProduct {
     price: { amountMinor: number; currency: string };
     compareAt?: { amountMinor: number; currency: string };
   }>;
+  reviews?: {
+    rating: number;
+    count: number;
+    items: Array<{ author: string; rating: number; text: string; date?: string }>;
+  };
   media?: Array<{ sourceUrl: string; alt: string; position: number }>;
   personalizationFields?: Array<{
     key: string;
@@ -67,9 +74,7 @@ async function apiFetch<T>(path: string, revalidate = 300): Promise<T> {
   return payload.data;
 }
 
-function withLang(params: URLSearchParams, locale: Locale): URLSearchParams {
-  const lang = apiLang(locale);
-  if (lang) params.set('lang', lang);
+function withLang(params: URLSearchParams, _locale: Locale): URLSearchParams {
   return params;
 }
 

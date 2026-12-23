@@ -3,11 +3,9 @@ import Link from 'next/link';
 import { headerNav, searchSuggestionIndex } from '../lib/header-nav';
 import { localePath, type Locale } from '../lib/i18n';
 import type { Market } from '../lib/market';
-import { desktopHeaderHtml as arabicHeaderHtml } from './generated/ar/header';
 import { desktopHeaderHtml } from './generated/header';
 import { AccountButton, CartButton } from './CartButton';
 import { CapturedHtml, hasClass, textOf, type Replacer } from './html';
-import { LanguageSwitch } from './LanguageSwitch';
 import { MarketPicker } from './MarketPicker';
 import { MegaMenu } from './MegaMenu';
 import { MobileMenu } from './MobileMenu';
@@ -26,27 +24,21 @@ export function StoreHeader({ market, locale = 'en' }: { market: Market; locale?
         : undefined,
     (node) =>
       node.name === 'div' && hasClass(node, 'relative') && node.children.some(
-        (child) => child instanceof Element && ['Select currency', 'اختر العملة'].includes(child.attribs['aria-label'] ?? ''),
+        (child) => child instanceof Element && ['Select currency'].includes(child.attribs['aria-label'] ?? ''),
       )
         ? <MarketPicker current={market.code} variant="currency" />
         : undefined,
     (node) =>
       node.name === 'div' && hasClass(node, 'min-w-[260px]') && hasClass(node, 'w-[60%]') ? <SearchOverlay locale={locale} marketCode={market.code} suggestions={suggestions} /> : undefined,
-    (node) => {
-      if (node.name !== 'button' || !['العربية', 'English'].includes(textOf(node).trim())) return undefined;
-      return (
-        <LanguageSwitch className={node.attribs.class ?? ''} locale={locale}>
-          {domToReact(node.children as DOMNode[])}
-        </LanguageSwitch>
-      );
-    },
+    // The captured header carries a language toggle; the store is English only.
+    (node) => (node.name === 'button' && ['العربية', 'English'].includes(textOf(node).trim()) ? null : undefined),
     (node) => (node.attribs.id === 'cart-icon-button' ? <CartButton /> : undefined),
     (node) => (node.attribs.id === 'my-account-icon' ? <AccountButton /> : undefined),
   ];
   return (
     <>
       <div id={DESKTOP_ID} className="hidden lg:block sticky top-0 z-100">
-        <CapturedHtml html={locale === 'ar' ? arabicHeaderHtml : desktopHeaderHtml} replacers={replacers} />
+        <CapturedHtml html={desktopHeaderHtml} replacers={replacers} />
         <MegaMenu rootId={DESKTOP_ID} />
       </div>
       <MobileHeader market={market} locale={locale} suggestions={suggestions} />
@@ -66,7 +58,6 @@ function MobileHeader({ market, locale, suggestions }: { market: Market; locale:
         </div>
         <MarketPicker current={market.code} variant="location" />
         <div className="flex items-center gap-1">
-          <LanguageSwitch className="min-h-11 min-w-11 flex items-center justify-center text-sm font-medium text-slate-600 px-2 rounded-full active:bg-slate-100 touch-manipulation" locale={locale}>{locale === 'ar' ? 'English' : 'العربية'}</LanguageSwitch>
           <CartButton />
         </div>
       </div>

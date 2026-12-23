@@ -127,6 +127,17 @@ describe('checkout fulfilment location', () => {
     expect(await reserved(ids.dubaiLocation)).toBe(1);
   });
 
+  it('emails an order confirmation straight away for cash on delivery', async () => {
+    const confirmations: Array<{ number: string; email: string; totalMinor: number }> = [];
+    const notified = createMongoCheckoutService({ safepay }, {
+      async orderConfirmed(order) { confirmations.push({ number: order.number, email: order.email, totalMinor: order.totalMinor }); },
+    });
+    const cart = await cartWith([{ sku: 'ROSE-12', quantity: 1 }]);
+    const result = await notified.checkout(orgId, actor, cart.id, cart.token, checkoutInput());
+    expect(result.status).toBe('CONFIRMED');
+    expect(confirmations).toEqual([{ number: result.orderNumber, email: 'shopper@example.com', totalMinor: result.totalMinor }]);
+  });
+
   it('falls back to another in-country location that has the stock', async () => {
     const cart = await cartWith([{ sku: 'ROSE-12', quantity: 2 }]);
     const result = await service.checkout(orgId, actor, cart.id, cart.token, checkoutInput());

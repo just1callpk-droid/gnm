@@ -61,6 +61,7 @@ export interface CatalogProduct {
   storeIds?: string[];
   variants: ProductInput['variants'];
   description?: string;
+  careInstructions?: string;
   productType?: string;
   vendor?: string;
   tags?: string[];
@@ -279,10 +280,13 @@ export interface CustomerAuthResult {
 }
 
 export interface CustomerAuthService {
+  /** Creates (or restarts) an unverified account and emails a code; no session is issued until it is verified. */
   register(
     orgId: string,
     input: { email: string; name: string; password: string },
-  ): Promise<CustomerAuthResult>;
+  ): Promise<{ email: string; verificationRequired: true }>;
+  verifyEmail(orgId: string, input: { email: string; code: string }): Promise<CustomerAuthResult>;
+  resendVerification(orgId: string, email: string): Promise<void>;
   login(orgId: string, input: { email: string; password: string }): Promise<CustomerAuthResult>;
   profile(orgId: string, token: string): Promise<{
     id: string;
@@ -512,6 +516,15 @@ const customerRegistrationSchema = z.object({
   password: z.string().min(12).max(256),
 });
 
+const customerEmailVerifySchema = z.object({
+  email: z.string().trim().toLowerCase().pipe(z.email()),
+  code: z.string().trim().regex(/^\d{6}$/),
+});
+
+const customerEmailOnlySchema = z.object({
+  email: z.string().trim().toLowerCase().pipe(z.email()),
+});
+
 const customerLoginSchema = z.object({
   email: z.string().trim().toLowerCase().pipe(z.email()),
   password: z.string().min(1).max(256),
@@ -732,21 +745,17 @@ const referralCreateSchema = z.object({
   code: z.string().trim().min(4).max(32).regex(/^[A-Za-z0-9-]+$/).optional(),
 });
 
-/** Languages the storefront can show besides English (the default). */
-export type StorefrontLocale = 'ar';
-
 export interface StorefrontCatalogService {
   list(
     orgId: string,
-    input: { limit: number; marketCode: string; query?: string; productType?: string; slugs?: string[]; locale?: StorefrontLocale },
+    input: { limit: number; marketCode: string; query?: string; productType?: string; slugs?: string[] },
   ): Promise<CatalogProduct[]>;
-  getBySlug(orgId: string, slug: string, marketCode: string, locale?: StorefrontLocale): Promise<CatalogProduct | null>;
+  getBySlug(orgId: string, slug: string, marketCode: string): Promise<CatalogProduct | null>;
   getCollection(
     orgId: string,
     path: string,
     marketCode: string,
     page: { limit: number; offset: number },
-    locale?: StorefrontLocale,
     listing?: StorefrontListingQuery,
   ): Promise<StorefrontCollectionPage | null>;
 }
@@ -782,6 +791,7 @@ function toCatalogProduct(document: {
   variants: unknown[];
   storeIds?: string[];
   description?: string;
+  careInstructions?: string;
   productType?: string;
   vendor?: string;
   tags?: string[];
@@ -797,6 +807,7 @@ function toCatalogProduct(document: {
     storeIds: document.storeIds ?? [],
     variants: document.variants as ProductInput['variants'],
     ...(document.description !== undefined ? { description: document.description } : {}),
+    ...(document.careInstructions ? { careInstructions: document.careInstructions } : {}),
     ...(document.productType !== undefined ? { productType: document.productType } : {}),
     ...(document.vendor !== undefined ? { vendor: document.vendor } : {}),
     ...(document.tags !== undefined ? { tags: document.tags } : {}),
@@ -899,9 +910,7 @@ export function createMongoCatalogService(): CatalogService {
 function toStorefrontProduct(
   document: StoredProduct,
   market: MarketPricing,
-  locale?: StorefrontLocale,
 ): CatalogProduct {
-  const translated = locale ? document.translations?.[locale] : undefined;
   const variants = z.array(productVariantSchema).parse(document.variants).map((variant) => {
     const { marketPrices: _overrides, compareAt, ...rest } = variant;
     const price = priceVariantForMarket(variant, market);
@@ -919,11 +928,12 @@ function toStorefrontProduct(
   return {
     id: document._id.toString(),
     orgId: document.orgId,
-    title: translated?.title || document.title,
+    title: document.title,
     slug: document.slug,
     status: document.status,
     storeIds: document.storeIds ?? [],
-    description: translated?.description || document.description,
+    description: document.description,
+    ...(document.careInstructions ? { careInstructions: document.careInstructions } : {}),
     productType: document.productType,
     vendor: document.vendor,
     tags: document.tags,
@@ -942,7 +952,7 @@ const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\
  */
 async function searchProducts(
   orgId: string,
-  input: { limit: number; marketCode: string; query: string; locale?: StorefrontLocale },
+  input: { limit: number; marketCode: string; query: string },
   productType: RegExp | null,
 ): Promise<CatalogProduct[]> {
   const words = input.query.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8);
@@ -955,7 +965,7 @@ async function searchProducts(
       status: 'ACTIVE',
       ...(productType ? { productType } : {}),
       $and: patterns.map((pattern) => ({
-        $or: [{ title: pattern }, { 'translations.ar.title': pattern }, { tags: pattern }, { description: pattern }],
+        $or: [{ title: pattern }, { tags: pattern }, { description: pattern }],
       })),
     })
       .sort({ title: 1 })
@@ -964,7 +974,7 @@ async function searchProducts(
   ]);
   const phrase = input.query.toLowerCase().trim();
   const score = (document: (typeof documents)[number]) => {
-    const title = `${document.title} ${document.translations?.ar?.title ?? ''}`.toLowerCase();
+    const title = document.title.toLowerCase();
     if (title.includes(phrase)) return 3;
     if (patterns.every((pattern) => pattern.test(title))) return 2;
     if (patterns.some((pattern) => pattern.test(title))) return 1;
@@ -979,7 +989,7 @@ async function searchProducts(
     const key = document.title.trim().toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push(toStorefrontProduct(document, market, input.locale));
+    out.push(toStorefrontProduct(document, market));
     if (out.length >= input.limit) break;
   }
   return out;
@@ -999,7 +1009,7 @@ export function createMongoStorefrontCatalogService(): StorefrontCatalogService 
         return input.slugs
           .map((slug) => bySlug.get(slug))
           .filter((document): document is NonNullable<typeof document> => Boolean(document))
-          .map((document) => toStorefrontProduct(document, market, input.locale));
+          .map((document) => toStorefrontProduct(document, market));
       }
       if (input.query) return searchProducts(orgId, { ...input, query: input.query }, productType);
       const [market, documents] = await Promise.all([
@@ -1013,16 +1023,16 @@ export function createMongoStorefrontCatalogService(): StorefrontCatalogService 
           .limit(input.limit)
           .lean(),
       ]);
-      return documents.map((document) => toStorefrontProduct(document, market, input.locale));
+      return documents.map((document) => toStorefrontProduct(document, market));
     },
-    async getBySlug(orgId, slug, marketCode, locale) {
+    async getBySlug(orgId, slug, marketCode) {
       const [market, document] = await Promise.all([
         loadPricingMarket(orgId, marketCode),
         Product.findOne({ orgId, slug, status: 'ACTIVE' }).lean(),
       ]);
-      return document ? toStorefrontProduct(document, market, locale) : null;
+      return document ? toStorefrontProduct(document, market) : null;
     },
-    async getCollection(orgId, path, marketCode, page, locale, listing = { selection: { values: {} }, sort: 'relevance' }) {
+    async getCollection(orgId, path, marketCode, page, listing = { selection: { values: {} }, sort: 'relevance' }) {
       const [market, collection] = await Promise.all([
         loadPricingMarket(orgId, marketCode),
         Collection.findOne({ orgId, path, active: true }).lean(),
@@ -1036,7 +1046,7 @@ export function createMongoStorefrontCatalogService(): StorefrontCatalogService 
       const listed = slugs
         .map((slug) => bySlug.get(slug))
         .filter((document): document is NonNullable<typeof document> => Boolean(document))
-        .map((document) => ({ document, product: toStorefrontProduct(document, market, locale) }));
+        .map((document) => ({ document, product: toStorefrontProduct(document, market) }));
       const facetIds = (collection.facets?.filter(isFacetId) ?? []) as FacetId[];
       const { groups, matches } = buildFacets(
         listed.map(({ document, product }) => ({
@@ -1057,8 +1067,8 @@ export function createMongoStorefrontCatalogService(): StorefrontCatalogService 
         collection: {
           slug: collection.slug,
           path: collection.path,
-          title: (locale && collection.translations?.[locale]?.title) || collection.title,
-          description: (locale && collection.translations?.[locale]?.description) || collection.description,
+          title: collection.title,
+          description: collection.description,
         },
         products: matching.slice(page.offset, page.offset + page.limit).map(({ product }) => product),
         total: matching.length,
@@ -1114,11 +1124,6 @@ function storefrontMarket(value: string | undefined): string {
   return marketCodeSchema.parse(value ?? 'AE');
 }
 
-/** `lang=ar` selects Arabic text where we have it; English is the default. */
-function storefrontLocale(value: unknown): StorefrontLocale | undefined {
-  return z.enum(['en', 'ar']).optional().parse(value) === 'ar' ? 'ar' : undefined;
-}
-
 function storefrontHost(request: FastifyRequest): string {
   const explicit = request.headers['x-storefront-domain'];
   return typeof explicit === 'string' && explicit.length <= 253 ? explicit : request.hostname;
@@ -1160,6 +1165,8 @@ export async function buildApp(dependencies: AppDependencies) {
     ['/api/v1/admin/invitations/accept', 5],
     ['/api/v1/storefront/account/register', 5],
     ['/api/v1/storefront/account/login', 10],
+    ['/api/v1/storefront/account/verify', 10],
+    ['/api/v1/storefront/account/verify/resend', 5],
     ['/api/v1/storefront/account/password/forgot', 5],
     ['/api/v1/storefront/account/password/reset', 5],
   ]);
@@ -1282,10 +1289,9 @@ export async function buildApp(dependencies: AppDependencies) {
     app.get('/api/v1/storefront/products', async (request) => {
       const storefront = await dependencies.resolveStorefront!(storefrontHost(request));
       if (!storefront) throw new AppError('STOREFRONT_NOT_FOUND', 404, 'Storefront not found');
-      const query = request.query as { limit?: string; q?: string; productType?: string; market?: string; slugs?: string; lang?: string };
+      const query = request.query as { limit?: string; q?: string; productType?: string; market?: string; slugs?: string };
       const limit = Math.min(Math.max(Number.parseInt(query.limit ?? '24', 10) || 24, 1), 100);
       const marketCode = storefrontMarket(query.market);
-      const locale = storefrontLocale(query.lang);
       const slugs = query.slugs === undefined
         ? undefined
         : z.array(productSlugSchema).min(1).max(60).parse([...new Set(query.slugs.split(','))]);
@@ -1294,7 +1300,6 @@ export async function buildApp(dependencies: AppDependencies) {
           limit,
           marketCode,
           ...(slugs ? { slugs } : {}),
-          ...(locale ? { locale } : {}),
           ...(query.q ? { query: query.q.slice(0, 100) } : {}),
           ...(query.productType ? { productType: query.productType.slice(0, 100) } : {}),
         }),
@@ -1304,14 +1309,13 @@ export async function buildApp(dependencies: AppDependencies) {
     app.get('/api/v1/storefront/collections/by-path', async (request) => {
       const storefront = await dependencies.resolveStorefront!(storefrontHost(request));
       if (!storefront) throw new AppError('STOREFRONT_NOT_FOUND', 404, 'Storefront not found');
-      const query = request.query as { path?: string; market?: string; limit?: string; offset?: string; lang?: string; sort?: string } & Record<string, string | string[] | undefined>;
+      const query = request.query as { path?: string; market?: string; limit?: string; offset?: string; sort?: string } & Record<string, string | string[] | undefined>;
       const path = collectionPathSchema.parse(query.path);
       const listing: StorefrontListingQuery = { selection: parseFacetQuery(query), sort: parseSort(query.sort) };
-      const locale = storefrontLocale(query.lang);
       const marketCode = storefrontMarket(query.market);
       const limit = Math.min(Math.max(Number.parseInt(query.limit ?? '48', 10) || 48, 1), 100);
       const offset = Math.min(Math.max(Number.parseInt(query.offset ?? '0', 10) || 0, 0), 10_000);
-      const page = await dependencies.storefrontCatalog!.getCollection(storefront.orgId, path, marketCode, { limit, offset }, locale, listing);
+      const page = await dependencies.storefrontCatalog!.getCollection(storefront.orgId, path, marketCode, { limit, offset }, listing);
       if (!page) throw new AppError('NOT_FOUND', 404, 'Collection not found');
       return { data: page };
     });
@@ -1319,10 +1323,9 @@ export async function buildApp(dependencies: AppDependencies) {
     app.get<{ Params: { slug: string } }>('/api/v1/storefront/products/:slug', async (request) => {
       const storefront = await dependencies.resolveStorefront!(storefrontHost(request));
       if (!storefront) throw new AppError('STOREFRONT_NOT_FOUND', 404, 'Storefront not found');
-      const query = request.query as { market?: string; lang?: string };
+      const query = request.query as { market?: string };
       const marketCode = storefrontMarket(query.market);
-      const locale = storefrontLocale(query.lang);
-      const product = await dependencies.storefrontCatalog!.getBySlug(storefront.orgId, request.params.slug, marketCode, locale);
+      const product = await dependencies.storefrontCatalog!.getBySlug(storefront.orgId, request.params.slug, marketCode);
       if (!product) throw new AppError('NOT_FOUND', 404, 'Product not found');
       return { data: product };
     });
@@ -1334,7 +1337,22 @@ export async function buildApp(dependencies: AppDependencies) {
       if (!storefront) throw new AppError('STOREFRONT_NOT_FOUND', 404, 'Storefront not found');
       const input = customerRegistrationSchema.parse(request.body);
       const result = await dependencies.customerAuth!.register(storefront.orgId, input);
-      return reply.status(201).send({ data: result });
+      return reply.status(202).send({ data: result });
+    });
+
+    app.post('/api/v1/storefront/account/verify', async (request) => {
+      const storefront = await dependencies.resolveStorefront!(storefrontHost(request));
+      if (!storefront) throw new AppError('STOREFRONT_NOT_FOUND', 404, 'Storefront not found');
+      const input = customerEmailVerifySchema.parse(request.body);
+      return { data: await dependencies.customerAuth!.verifyEmail(storefront.orgId, input) };
+    });
+
+    app.post('/api/v1/storefront/account/verify/resend', async (request, reply) => {
+      const storefront = await dependencies.resolveStorefront!(storefrontHost(request));
+      if (!storefront) throw new AppError('STOREFRONT_NOT_FOUND', 404, 'Storefront not found');
+      const input = customerEmailOnlySchema.parse(request.body);
+      await dependencies.customerAuth!.resendVerification(storefront.orgId, input.email);
+      return reply.status(202).send({ data: { accepted: true } });
     });
 
     app.post('/api/v1/storefront/account/login', async (request) => {

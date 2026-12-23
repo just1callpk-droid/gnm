@@ -99,6 +99,8 @@ export interface StoredCustomer {
   phone?: string;
   passwordHash: string;
   status: 'ACTIVE' | 'DISABLED';
+  /** False until the shopper enters the emailed code. Absent on accounts created before verification existed. */
+  emailVerified?: boolean;
   marketingConsent: boolean;
   addresses: Array<{
     id: string;
@@ -108,6 +110,16 @@ export interface StoredCustomer {
     line1: string;
     postalCode?: string;
   }>;
+}
+
+export interface StoredCustomerEmailVerification {
+  _id: mongoose.Types.ObjectId;
+  orgId: string;
+  customerId: string;
+  codeHash: string;
+  expiresAt: Date;
+  attempts: number;
+  sentAt: Date;
 }
 
 export interface StoredCustomerPasswordResetToken {
@@ -125,6 +137,7 @@ export interface StoredProduct {
   title: string;
   slug: string;
   description: string;
+  careInstructions?: string;
   status: 'DRAFT' | 'ACTIVE' | 'ARCHIVED';
   productType: string;
   vendor: string;
@@ -135,8 +148,6 @@ export interface StoredProduct {
   personalizationFields: unknown[];
   variants: unknown[];
   media: unknown[];
-  /** Shopper-facing text in other languages; English lives in the main fields. */
-  translations?: { ar?: { title?: string; description?: string } };
   source: {
     kind: 'CAPTURED_FNP' | 'CMS' | 'ERP';
     externalId?: string;
@@ -679,6 +690,7 @@ const customerSchema = new mongoose.Schema(
     phone: { type: String, trim: true },
     passwordHash: { type: String, required: true, select: false },
     status: { type: String, enum: ['ACTIVE', 'DISABLED'], default: 'ACTIVE' },
+    emailVerified: { type: Boolean },
     marketingConsent: { type: Boolean, default: false },
     addresses: [
       {
@@ -709,16 +721,30 @@ const customerPasswordResetTokenSchema = new mongoose.Schema(
 );
 customerPasswordResetTokenSchema.plugin(tenantPlugin);
 
+const customerEmailVerificationSchema = new mongoose.Schema(
+  {
+    orgId: { type: String, required: true, index: true },
+    customerId: { type: String, required: true },
+    codeHash: { type: String, required: true },
+    expiresAt: { type: Date, required: true, index: { expires: 0 } },
+    attempts: { type: Number, required: true, default: 0 },
+    sentAt: { type: Date, required: true },
+  },
+  timestamps,
+);
+customerEmailVerificationSchema.plugin(tenantPlugin);
+customerEmailVerificationSchema.index({ orgId: 1, customerId: 1 }, { unique: true });
+
 const productSchema = new mongoose.Schema(
   {
     orgId: { type: String, required: true, index: true },
     title: { type: String, required: true },
     slug: { type: String, required: true },
     description: { type: String, default: '' },
+    careInstructions: { type: String, default: '' },
     status: { type: String, enum: ['DRAFT', 'ACTIVE', 'ARCHIVED'], default: 'DRAFT' },
     productType: { type: String, default: '' },
     vendor: { type: String, default: 'giftsnmoments' },
-    translations: { ar: { title: String, description: String } },
     tags: [{ type: String }],
     filterValues: [{ type: String }],
     storeIds: [{ type: String }],
@@ -1262,6 +1288,12 @@ export const StaffInvitation: mongoose.Model<StoredStaffInvitation> =
 export const Customer: mongoose.Model<StoredCustomer> =
   (mongoose.models.Customer as mongoose.Model<StoredCustomer> | undefined) ??
   mongoose.model<StoredCustomer>('Customer', customerSchema as mongoose.Schema<StoredCustomer>);
+export const CustomerEmailVerification: mongoose.Model<StoredCustomerEmailVerification> =
+  (mongoose.models.CustomerEmailVerification as mongoose.Model<StoredCustomerEmailVerification> | undefined) ??
+  mongoose.model<StoredCustomerEmailVerification>(
+    'CustomerEmailVerification',
+    customerEmailVerificationSchema as mongoose.Schema<StoredCustomerEmailVerification>,
+  );
 export const CustomerPasswordResetToken: mongoose.Model<StoredCustomerPasswordResetToken> =
   (mongoose.models.CustomerPasswordResetToken as mongoose.Model<StoredCustomerPasswordResetToken> | undefined) ??
   mongoose.model<StoredCustomerPasswordResetToken>(
@@ -1332,7 +1364,6 @@ export interface StoredCollection {
   productSlugs: string[];
   /** Filter sections the listing shows, in order (facet ids from @gnm/shared FACET_IDS). */
   facets?: string[];
-  translations?: { ar?: { title?: string; description?: string } };
   active: boolean;
   source: { kind: 'CAPTURED_FNP' | 'CMS'; sourcePath?: string; importedAt?: Date };
 }
@@ -1346,7 +1377,6 @@ const collectionSchema = new mongoose.Schema(
     description: { type: String, default: '' },
     productSlugs: [{ type: String }],
     facets: { type: [String], default: undefined },
-    translations: { ar: { title: String, description: String } },
     active: { type: Boolean, default: true },
     source: {
       kind: { type: String, enum: ['CAPTURED_FNP', 'CMS'], required: true },

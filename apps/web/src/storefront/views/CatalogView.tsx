@@ -116,7 +116,7 @@ export async function CatalogView({ segments, page, locale, query = {} }: { segm
                     <Link className="capitalize font-normal text-[0.75rem] lg:text-[0.875rem] xl:text-[0.875rem] 2xl:text-[0.875rem] leading-4 lg:leading-4.5 xl:leading-5 2xl:leading-5.5 tracking-[0px] align-middle text-slate-400 cursor-pointer" style={{ color: 'var(--color-slate-400, #90a1b9)' }} href={localePath(locale, '/')}>
                       {text.home}
                     </Link>
-                    <span aria-hidden="true" className="inline-block rtl:rotate-180 text-slate-400"> &gt; </span>
+                    <span aria-hidden="true" className="inline-block text-slate-400"> &gt; </span>
                   </span>
                   <span className="capitalize font-normal text-[0.75rem] lg:text-[0.875rem] xl:text-[0.875rem] 2xl:text-[0.875rem] leading-4 md:leading-4 lg:leading-4.5 xl:leading-5 2xl:leading-5.5 tracking-[0px] align-middle text-[#444444]">
                     {result.collection.title}
