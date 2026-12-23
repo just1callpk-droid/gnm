@@ -43,6 +43,7 @@ const strings = {
     linkCopied: 'Link copied.',
     similarProducts: 'Similar Products',
     buyNow: 'Buy Now',
+    orderOnWhatsApp: 'Order on WhatsApp',
     quantity: 'Quantity',
     increase: 'Increase quantity',
     decrease: 'Decrease quantity',

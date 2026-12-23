@@ -1,10 +1,12 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { addToCart, loadCart } from '../lib/cart';
 import { t, type Locale } from '../lib/i18n';
 import { formatPrice } from '../lib/market';
+import { whatsappOrderUrl } from '../lib/whatsapp';
+import { ProductAddOns } from './ProductAddOns';
 
 interface PanelVariant {
   sku: string;
@@ -21,7 +23,10 @@ interface PersonalizationField {
   options: string[];
 }
 
-export function ProductPurchasePanel({ productId, variants, fields, locale = 'en', rating }: {
+export function ProductPurchasePanel({ productId, title, image, marketCode, variants, fields, locale = 'en', rating }: {
+  title: string;
+  image?: string | undefined;
+  marketCode: string;
   rating?: { rating: number; count: number } | undefined;
   productId: string;
   variants: PanelVariant[];
@@ -35,6 +40,8 @@ export function ProductPurchasePanel({ productId, variants, fields, locale = 'en
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState(0);
   const [quantity, setQuantity] = useState(1);
+  const [popup, setPopup] = useState(false);
+  const closePopup = useCallback(() => setPopup(false), []);
   const [favourite, setFavourite] = useState(false);
   useEffect(() => {
     try {
@@ -71,12 +78,26 @@ export function ProductPurchasePanel({ productId, variants, fields, locale = 'en
       await addToCart({ productId, variantSku, currency, quantity: Math.min(99, inBag + quantity), personalization: values });
       window.dispatchEvent(new Event('gnm-cart-changed'));
       if (destination === 'checkout') router.push('/cart');
-      else setMessage(text.added);
+      else setPopup(true);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : text.couldNotAdd);
     } finally {
       setBusy(false);
     }
+  }
+
+  function orderOnWhatsApp() {
+    const href = whatsappOrderUrl({
+      title,
+      variantTitle: variant!.title,
+      sku: variantSku,
+      quantity,
+      price: variant!.price,
+      details: fields.map((field) => ({ label: field.label, value: values[field.key] ?? '' })),
+      city: localStorage.getItem('gnm-delivery-city') ?? (document.getElementById('delivery-city') as HTMLSelectElement | null)?.value ?? '',
+      url: window.location.href.split('#')[0]!,
+    });
+    window.open(href, '_blank', 'noopener,noreferrer');
   }
 
   const input = 'w-full rounded-2xl border border-slate-300 bg-white px-4 py-3 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-lime-200 focus:border-lime-200';
@@ -176,7 +197,18 @@ export function ProductPurchasePanel({ productId, variants, fields, locale = 'en
             {text.buyNow}
           </button>
         </div>
+        <button
+          type="button"
+          onClick={orderOnWhatsApp}
+          className="mt-3 h-12 w-full flex items-center justify-center gap-2 rounded-[14px] bg-[#075E54] font-semibold text-white cursor-pointer hover:bg-[#054C44] active:scale-95 transition-transform"
+        >
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M17.5 14.4c-.3-.1-1.8-.9-2-1-.3-.1-.5-.1-.7.1-.2.3-.8 1-.9 1.2-.2.2-.3.2-.6.1-.3-.1-1.3-.5-2.4-1.5-.9-.8-1.5-1.8-1.7-2.1-.2-.3 0-.5.1-.6l.4-.5c.2-.2.2-.3.3-.5.1-.2 0-.4 0-.5l-.9-2.2c-.2-.6-.5-.5-.7-.5h-.6c-.2 0-.5.1-.8.4-.3.3-1 1-1 2.5s1.1 2.9 1.2 3.1c.1.2 2.1 3.2 5.1 4.5.7.3 1.3.5 1.7.6.7.2 1.4.2 1.9.1.6-.1 1.8-.7 2-1.4.2-.7.2-1.3.2-1.4-.1-.1-.3-.2-.6-.3zM12 21.8c-1.8 0-3.5-.5-5-1.4l-.4-.2-3.7 1 1-3.6-.2-.4A9.8 9.8 0 1 1 12 21.8zm8.4-18.2A11.8 11.8 0 0 0 1.7 17.9L0 24l6.3-1.7a11.8 11.8 0 0 0 5.7 1.4A11.8 11.8 0 0 0 20.4 3.6z" />
+          </svg>
+          {text.orderOnWhatsApp}
+        </button>
       </div>
+      <ProductAddOns open={popup} onClose={closePopup} marketCode={marketCode} currency={currency} excludeId={productId} added={{ title, ...(image ? { image } : {}), quantity }} />
     </div>
   );
 }

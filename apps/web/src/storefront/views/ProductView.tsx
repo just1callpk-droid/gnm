@@ -11,7 +11,6 @@ import { jsonLdScript, productJsonLd } from '../../lib/product-jsonld';
 import { Rail } from '../checkout/CartRails';
 import { PaymentOptions } from '../PaymentOptions';
 import { ExploreMore } from '../ExploreMore';
-import { ProductAddOns } from '../ProductAddOns';
 import { ProductCard } from '../ProductCard';
 import { ProductDeliveryCheck } from '../ProductDeliveryCheck';
 import { ProductGallery } from '../ProductGallery';
@@ -104,6 +103,9 @@ export async function ProductView({ segments, locale }: { segments: string[]; lo
             </div>
             <ProductPurchasePanel
               productId={product.id}
+              title={product.title}
+              image={images[0]?.sourceUrl}
+              marketCode={market.code}
               variants={product.variants}
               fields={product.personalizationFields ?? []}
               locale={locale}
@@ -138,7 +140,6 @@ export async function ProductView({ segments, locale }: { segments: string[]; lo
           </div>
         </div>
       </div>
-      <ProductAddOns marketCode={market.code} currency={market.currency} excludeId={product.id} />
       {similar.length ? (
         <section className="px-4 lg:px-12 py-12" aria-labelledby="similar-title">
           <h2 id="similar-title" className="mb-6 font-semibold text-slate-900 text-[1.375rem] lg:text-[1.75rem]">{text.similarProducts}</h2>
